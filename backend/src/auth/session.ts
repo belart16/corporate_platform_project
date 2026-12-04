@@ -1,0 +1,80 @@
+import {
+  BadRequestException, ForbiddenException, HttpException, UnauthorizedException
+} from '@nestjs/common';
+import { createHash, randomBytes } from 'node:crypto';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { db } from '../db.js';
+import { fields, requestOrigin, text } from '../http.js';
+import { verifyPassword } from './crypto.js';
+
+export type User = { id: string; email: string; display_name: string; technician: boolean };
+const maxAge = 8 * 60 * 60;
+const attempts = new Map<string, { count: number; until: number }>();
+const hash = (token: string) => createHash('sha256').update(token).digest('hex');
+const origin = () => process.env.PUBLIC_ORIGIN ?? 'http://localhost:15173';
+const cookieName = () => origin().startsWith('https:') ? '__Host-e00_session' : 'e00_session';
+const dummyHash = randomBytes(16).toString('hex') + ':' + randomBytes(32).toString('hex');
+
+function token(request: IncomingMessage) {
+  const prefix = cookieName() + '=';
+  return request.headers.cookie?.split(';').map(value => value.trim()).find(value => value.startsWith(prefix))
+    ?.slice(prefix.length) ?? '';
+}
+
+export function requireOrigin(request: IncomingMessage) {
+  if (requestOrigin(request) !== origin()) throw new ForbiddenException('Недопустимый источник запроса');
+}
+
+export async function currentUser(request: IncomingMessage): Promise<User> {
+  if (request.method !== 'GET' && request.method !== 'HEAD') requireOrigin(request);
+  const value = token(request);
+  if (!/^[0-9a-f]{64}$/.test(value)) throw new UnauthorizedException('Войдите в платформу');
+  const { rows } = await db.query<User>(
+    `SELECT u.id, u.email, u.display_name, u.technician
+     FROM app_session s JOIN app_user u ON u.id = s.user_id
+     WHERE s.token_hash = $1 AND s.expires_at > now() AND u.active`, [hash(value)]
+  );
+  if (!rows[0]) throw new UnauthorizedException('Войдите в платформу');
+  return rows[0];
+}
+
+function setCookie(response: ServerResponse, value: string, age: number) {
+  const secure = origin().startsWith('https:') ? '; Secure' : '';
+  response.setHeader('Set-Cookie', `${cookieName()}=${value}; Path=/; Max-Age=${age}; HttpOnly; SameSite=Strict${secure}`);
+}
+
+export async function login(request: IncomingMessage, response: ServerResponse, body: unknown) {
+  requireOrigin(request);
+  const data = fields(body, ['email', 'password']);
+  const email = text(data.email, 254).trim().toLowerCase();
+  const password = text(data.password, 256);
+  if (!email.endsWith('@example.test')) throw new BadRequestException('Используйте тестовую учётную запись');
+  const address = request.socket.remoteAddress ?? '';
+  const now = Date.now();
+  for (const [address, entry] of attempts) {
+    if (entry.until <= now) attempts.delete(address);
+  }
+  const entry = attempts.get(address) ?? { count: 0, until: now + 60_000 };
+  if (++entry.count > 30) throw new HttpException('Повторите вход через минуту', 429);
+  attempts.set(address, entry);
+  const { rows: [user] } = await db.query<User & { password_hash: string; active: boolean }>(
+    'SELECT * FROM app_user WHERE email = $1', [email]
+  );
+  if (!await verifyPassword(password, user?.password_hash ?? dummyHash) || !user?.active) {
+    throw new UnauthorizedException('Неверный адрес или пароль');
+  }
+  const session = randomBytes(32).toString('hex');
+  await db.query(
+    `INSERT INTO app_session (token_hash, user_id, expires_at) VALUES ($1, $2, now() + $3 * interval '1 second')`,
+    [hash(session), user.id, maxAge]
+  );
+  setCookie(response, session, maxAge);
+  return { id: user.id, display_name: user.display_name };
+}
+
+export async function logout(request: IncomingMessage, response: ServerResponse) {
+  requireOrigin(request);
+  await db.query('DELETE FROM app_session WHERE token_hash = $1', [hash(token(request))]);
+  setCookie(response, '', 0);
+  return { status: 'ok' };
+}

@@ -1,0 +1,141 @@
+import { expect, test, type Browser } from '@playwright/test';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { parseEnv } from 'node:util';
+
+const local = () => parseEnv(readFileSync('.env.integration', 'utf8'));
+
+async function login(browser: Browser, letter: 'A' | 'B' | 'C', origin: string) {
+  const context = await browser.newContext({ baseURL: origin, extraHTTPHeaders: { Origin: origin } });
+  const response = await context.request.post('/api/v1/auth/login', {
+    data: { email: `person-${letter.toLowerCase()}@example.test`, password: local()[`E00_PERSON_${letter}_PASSWORD`] }
+  });
+  expect(response.status()).toBe(201);
+  return { context, id: (await response.json()).id, api: context.request };
+}
+
+test('EN-004 письмо → поручение → уведомление → результат, третьему доступ запрещён', async ({ browser, baseURL }) => {
+  const a = await login(browser, 'A', baseURL!);
+  const b = await login(browser, 'B', baseURL!);
+  const c = await login(browser, 'C', baseURL!);
+  const list = async () => (await a.api.get('/api/v1/mail/articles')).json();
+  await expect.poll(async () => (await list()).map((item: { mailbox: string }) => item.mailbox),
+    { timeout: 80_000 }).toEqual(expect.arrayContaining(['info@example.test', 'marketing@example.test']));
+  const source = (await list()).find((item: { mailbox: string }) => item.mailbox === 'info@example.test');
+  const sourceUrl = '/api/v1/mail/articles/' + source.id;
+  const article = await (await a.api.get(sourceUrl)).json();
+  expect(article.body).toContain('Синтетическое письмо');
+  expect(article.files).toHaveLength(2);
+  const file = article.files.find((entry: { filename: string }) => entry.filename === 'reference.txt');
+  const unshared = article.files.find((entry: { filename: string }) => entry.filename === 'unshared.txt');
+  expect(file).toBeDefined();
+  expect(unshared).toBeDefined();
+  const fileUrl = sourceUrl + '/files/' + file.id;
+  const fileResponse = await a.api.get(fileUrl);
+  expect(fileResponse.status()).toBe(200);
+  const checksum = (data: Buffer | string) => createHash('sha256').update(data).digest('hex');
+  expect(checksum(await fileResponse.body())).toBe(checksum('Синтетическое вложение для исполнителя.'));
+  const unsharedFileUrl = sourceUrl + '/files/' + unshared.id;
+  expect((await b.api.get(unsharedFileUrl)).status()).toBe(404);
+  const data = {
+    sourceId: source.id, assigneeId: b.id, instruction: 'Проверить синтетический расчёт',
+    dueAt: new Date(Date.now() + 86_400_000).toISOString(), attachmentIds: [file.id]
+  };
+  const headers = { 'Idempotency-Key': randomUUID() };
+  const responses = await Promise.all([a.api.post('/api/v1/tasks', { data, headers }), a.api.post('/api/v1/tasks', { data, headers })]);
+  for (const response of responses) expect(response.status()).toBe(201);
+  const [{ id: task }, duplicate] = await Promise.all(responses.map(response => response.json()));
+  expect(duplicate.id).toBe(task);
+  const taskUrl = '/api/v1/tasks/' + task;
+  await expect.poll(async () => (await (await b.api.get('/api/v1/notifications')).json())
+    .filter((entry: { task_id: string }) => entry.task_id === task).length).toBe(1);
+  expect((await b.api.get(taskUrl)).status()).toBe(200);
+  expect((await b.api.get(fileUrl)).status()).toBe(200);
+  expect((await b.api.get(unsharedFileUrl)).status()).toBe(404);
+  for (const path of [taskUrl, sourceUrl, fileUrl]) expect((await c.api.get(path)).status()).toBe(404);
+  expect(await (await c.api.get('/api/v1/notifications')).json()).toEqual([]);
+  expect((await c.api.post(taskUrl + '/result', { data: { result: 'чужой результат' } })).status()).toBe(404);
+  const cPage = await c.context.newPage();
+  await cPage.setViewportSize({ width: 390, height: 844 });
+  await cPage.goto('/?task=' + task);
+  await expect(cPage.getByRole('alert')).toHaveText('Объект недоступен');
+  await expect(cPage.getByText('Проверить синтетический расчёт', { exact: true })).toHaveCount(0);
+  const bPage = await b.context.newPage();
+  await bPage.goto('/');
+  await bPage.getByRole('button', { name: 'Открыть последнее уведомление' }).click();
+  await bPage.getByLabel('Результат', { exact: true }).fill('Расчёт проверен');
+  await bPage.getByRole('button', { name: 'Представить результат' }).click();
+  await expect(bPage.getByText('Расчёт проверен', { exact: true })).toBeVisible();
+  expect((await (await a.api.get(taskUrl)).json()).result).toBe('Расчёт проверен');
+  console.log(`EN-004 source=${source.id} file=${file.id} task=${task} notification=${task} C=404`);
+});
+
+test('EN-002 чат использует отдельные личности Zulip', async ({ browser, baseURL }) => {
+  const a = await login(browser, 'A', baseURL!);
+  const b = await login(browser, 'B', baseURL!);
+  const c = await login(browser, 'C', baseURL!);
+  const bPage = await b.context.newPage();
+  await bPage.goto('/');
+  await expect(bPage.getByRole('heading', { name: 'Чаты' })).toBeVisible();
+  // The cursor is emitted when Zulip has accepted the event-queue registration.
+  await bPage.evaluate(() => new Promise<void>((resolve, reject) => {
+    const stream = new EventSource('/api/v1/events');
+    stream.addEventListener('cursor', () => { stream.close(); resolve(); });
+    stream.addEventListener('error', () => { stream.close(); reject(new Error('SSE недоступен')); });
+  }));
+  const body = 'Синтетический уникальный чат ' + randomUUID().replaceAll('-', '');
+  const response = await a.api.post('/api/v1/messages', { data: { recipientId: b.id, content: body } });
+  expect(response.status()).toBe(201);
+  const { id } = await response.json();
+  const path = '/api/v1/messages/' + id;
+  const received = await b.api.get(path);
+  expect(received.status()).toBe(200);
+  const message = await received.json();
+  expect(message.content).toBe(body);
+  expect(message.sender).toBe('Назначающий');
+  await expect(bPage.getByText(body, { exact: true })).toBeVisible();
+  expect((await c.api.get(path)).status()).toBe(404);
+  expect(await (await c.api.get('/api/v1/messages?q=' + encodeURIComponent(body))).json()).toEqual([]);
+  expect((await a.api.post('/api/v1/messages', { data: { recipientId: b.id, content: body, senderId: c.id } })).status()).toBe(400);
+  expect((await a.api.post('/api/v1/messages', {
+    headers: { Origin: 'https://other.example.test' }, data: { recipientId: b.id, content: body }
+  })).status()).toBe(403);
+  const marker = 'Материалы закрытого чата E00';
+  const search = '/api/v1/messages?q=' + encodeURIComponent(marker);
+  const closed = (await (await b.api.get(search)).json()).find((item: { content: string }) => item.content.includes(marker));
+  expect(closed.files).toEqual([1]);
+  const file = '/api/v1/messages/' + closed.id + '/files/1';
+  const allowed = await b.api.get(file);
+  expect(allowed.status()).toBe(200);
+  expect(await allowed.text()).toContain('Синтетическое вложение Zulip');
+  expect((await c.api.get(file)).status()).toBe(404);
+  expect(await (await c.api.get(search)).json()).toEqual([]);
+  await bPage.close();
+  console.log(`EN-002 message=${id} sender=${message.sender_id} C=404`);
+});
+
+test('EN-003 подтверждение и ключ идемпотентности ответа', async ({ browser, baseURL }) => {
+  const a = await login(browser, 'A', baseURL!);
+  const b = await login(browser, 'B', baseURL!);
+  const mail = await (await a.api.get('/api/v1/mail/articles')).json();
+  const expected = [];
+  for (const address of ['info@example.test', 'marketing@example.test']) {
+    const source = mail.find((item: { mailbox: string; subject: string }) =>
+      item.mailbox === address && item.subject.includes('синтетическое письмо'));
+    expect(source).toBeDefined();
+    const key = randomUUID();
+    const body = 'E00 ответ ' + key;
+    const options = { headers: { 'Idempotency-Key': key }, data: { sourceId: source.id, body, confirmed: true } };
+    expect((await a.api.post('/api/v1/mail/replies', { ...options, data: { ...options.data, confirmed: false } })).status()).toBe(400);
+    expect((await b.api.post('/api/v1/mail/replies', options)).status()).toBe(404);
+    const response = await a.api.post('/api/v1/mail/replies', options);
+    expect(response.status()).toBe(201);
+    const reply = await response.json();
+    expect(reply.status).toBe('accepted');
+    expect(await (await a.api.post('/api/v1/mail/replies', options)).json()).toEqual(reply);
+    expect((await a.api.post('/api/v1/mail/replies', { ...options, data: { ...options.data, body: body + ' другой' } })).status()).toBe(409);
+    expected.push({ from: address, body });
+  }
+  mkdirSync('test-results', { recursive: true });
+  writeFileSync('test-results/expected-replies.json', JSON.stringify(expected));
+});

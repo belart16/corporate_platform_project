@@ -1,0 +1,63 @@
+services:
+  database:
+    image: postgres:17.12-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+    volumes: !override
+      - "zulip-db:/var/lib/postgresql/data:rw"
+    networks: [zulip-e00]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "zulip", "-d", "zulip"]
+      interval: 3s
+      timeout: 2s
+      retries: 15
+  memcached:
+    image: memcached:1.6.45-alpine@sha256:084fb554292d1447bc2c68b80c2331b98834514f56c866bc21a61be3c2ee376d
+    networks: [zulip-e00]
+  rabbitmq:
+    image: rabbitmq:4.2@sha256:ab77faad3e4c11b3b2c9e4422e3f9117eab0a1b1db9916c2ff6875eb2eca9a52
+    networks: [zulip-e00]
+  redis:
+    image: redis:8.12-alpine@sha256:5af80107c1eeecb484a2269b80a26d12bfa6521787da4663bd9f19f60a163483
+    networks: [zulip-e00]
+  zulip:
+    image: ghcr.io/zulip/zulip-server:13.3-0@sha256:c5b31897ce603a3b61ab577657d28c3f6e40f5b80dd1de7495f9a668ebb6ca20
+    build: !reset null
+    ports: !reset []
+    secrets:
+      - e00_zulip_admin_password
+    environment:
+      CERTIFICATES: self-signed
+      SETTING_EXTERNAL_HOST: zulip.e00.test
+      SETTING_ZULIP_ADMINISTRATOR: zulip-admin@example.test
+      SETTING_EMAIL_BACKEND: django.core.mail.backends.dummy.EmailBackend
+    networks:
+      zulip-e00:
+        aliases: [zulip.e00.test]
+    depends_on:
+      database:
+        condition: service_healthy
+      memcached:
+        condition: service_started
+      rabbitmq:
+        condition: service_started
+      redis:
+        condition: service_started
+secrets:
+  e00_zulip_admin_password:
+    environment: E00_ZULIP_ADMIN_PASSWORD
+  zulip__postgres_password:
+    environment: E00_ZULIP_DB
+  zulip__memcached_password:
+    environment: E00_ZULIP_MEMCACHED
+  zulip__rabbitmq_password:
+    environment: E00_ZULIP_RABBITMQ
+  zulip__redis_password:
+    environment: E00_ZULIP_REDIS
+  zulip__secret_key:
+    environment: E00_ZULIP_SECRET
+  zulip__email_password:
+    environment: E00_ZULIP_EMAIL
+networks:
+  zulip-e00:
+    internal: true
+volumes:
+  zulip-db:

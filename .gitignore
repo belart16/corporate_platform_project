@@ -1,0 +1,21 @@
+# JavaScript dependencies and generated output
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+playwright-report/
+test-results/
+.npm-cache/
+
+# Local configuration and runtime data
+.env
+.env.*
+!.env.example
+!.env.*.example
+secrets/
+backups/
+*.log
+
+# Local editor and OS files
+.DS_Store
+Thumbs.db

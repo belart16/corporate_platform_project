@@ -1,0 +1,131 @@
+import { BadRequestException, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
+import { unseal, seal } from '../../auth/crypto.js';
+import { db } from '../../db.js';
+import { fetchUpstream } from '../../http.js';
+
+type Credential = { email: string; key: string };
+export type Message = { id: number; sender_full_name: string; sender_id: number; content: string; subject: string };
+const origin = () => {
+  if (!process.env.ZULIP_ORIGIN) throw new ServiceUnavailableException('Zulip не настроен');
+  return process.env.ZULIP_ORIGIN;
+};
+
+export async function zulip<T>(path: string, credential?: Credential, init: RequestInit = {}): Promise<T> {
+  const headers = new Headers(init.headers);
+  if (credential) {
+    headers.set('Authorization', 'Basic ' + Buffer.from(credential.email + ':' + credential.key).toString('base64'));
+  }
+  const response = await fetchUpstream(origin(), '/api/v1/' + path, { ...init, headers });
+  if (response.status === 401 || response.status === 403 || response.status === 404) throw new NotFoundException();
+  if (response.status >= 500) throw new ServiceUnavailableException('Zulip временно недоступен');
+  const result = await response.json() as T & { code?: string };
+  if (!response.ok && result.code !== 'BAD_EVENT_QUEUE_ID') throw new BadRequestException('Zulip отклонил запрос');
+  return result;
+}
+
+export async function individual(userId: string): Promise<Credential> {
+  const { rows: [row] } = await db.query<{ email: string; credential: string }>(
+    'SELECT email, credential FROM zulip_identity WHERE user_id = $1 AND NOT revoke_pending', [userId]
+  );
+  if (!row) throw new NotFoundException('Учётная запись Zulip недоступна');
+  return { email: row.email, key: unseal(row.credential, userId) };
+}
+
+export async function keyFor(email: string, password: string): Promise<Credential> {
+  const response = await zulip<{ email: string; api_key: string }>('fetch_api_key', undefined, {
+    method: 'POST', body: new URLSearchParams({ username: email, password })
+  });
+  if (!response.email || !response.api_key) throw new Error('Zulip не вернул персональный ключ');
+  return { email: response.email, key: response.api_key };
+}
+
+export function provisioner(): Credential {
+  const email = process.env.ZULIP_PROVISION_EMAIL;
+  const key = process.env.ZULIP_PROVISION_KEY;
+  if (!email || !key) throw new ServiceUnavailableException('Служебная учётная запись Zulip не настроена');
+  return { email, key };
+}
+
+export async function provision(userId: string, email: string, name: string, password: string, admin: Credential) {
+  let created: number | undefined;
+  let identity: Credential;
+  try {
+    // On retry, prove ownership of the exact fixture identity with its individual password.
+    identity = await keyFor(email, password);
+  } catch (error) {
+    if (!(error instanceof NotFoundException || error instanceof BadRequestException)) throw error;
+    ({ user_id: created } = await zulip<{ user_id: number }>('users', admin, {
+      method: 'POST', body: new URLSearchParams({ email, full_name: name, password })
+    }));
+    identity = await keyFor(email, password);
+  }
+  const own = await zulip<{ user_id: number; delivery_email: string; email: string; is_active: boolean }>('users/me', identity);
+  if ((own.delivery_email || own.email).toLowerCase() !== email || !own.is_active ||
+      (created !== undefined && own.user_id !== created)) throw new Error('Личность Zulip не совпала');
+  await db.query(
+    `INSERT INTO zulip_identity (user_id, external_id, email, credential) VALUES ($1, $2, $3, $4)
+     ON CONFLICT (user_id) DO NOTHING`, [userId, own.user_id, identity.email, seal(identity.key, userId)]
+  );
+  return own.user_id;
+}
+
+export async function queue(credential: Credential) {
+  return zulip<{ queue_id: string; last_event_id: number }>('register', credential, {
+    method: 'POST', body: new URLSearchParams({ event_types: '["message"]', apply_markdown: 'false' })
+  });
+}
+
+export async function history(credential: Credential, search?: string) {
+  const params = new URLSearchParams({ anchor: 'newest', num_before: '100', num_after: '0', apply_markdown: 'false' });
+  if (search) params.set('narrow', JSON.stringify([{ operator: 'search', operand: search }]));
+  return (await zulip<{ messages: Message[] }>('messages?' + params, credential)).messages;
+}
+
+export async function revokeDisabled() {
+  if (!process.env.ZULIP_PROVISION_KEY) return;
+  const { rows } = await db.query<{ user_id: string; external_id: string }>(
+    'SELECT user_id, external_id FROM zulip_identity WHERE revoke_pending LIMIT 10'
+  );
+  for (const row of rows) {
+    const admin = provisioner();
+    const { user } = await zulip<{ user: { is_active: boolean } }>('users/' + row.external_id, admin);
+    if (user.is_active) await zulip('users/' + row.external_id, admin, { method: 'DELETE' });
+    await db.query("UPDATE zulip_identity SET revoke_pending = false, credential = '' WHERE user_id = $1", [row.user_id]);
+  }
+}
+
+export async function visibleMessage(messageId: number, credential: Credential) {
+  try {
+    return (await zulip<{ message: Message }>('messages/' + messageId + '?apply_markdown=false', credential)).message;
+  } catch (error) {
+    if (error instanceof BadRequestException) throw new NotFoundException();
+    throw error;
+  }
+}
+
+export async function fileFor(messageId: number, index: number, credential: Credential) {
+  const message = await visibleMessage(messageId, credential);
+  const path = filePaths(message.content)[index - 1];
+  if (!path) throw new NotFoundException();
+  const { url } = await zulip<{ url: string }>(path.slice(1), credential);
+  const temporary = new URL(url, origin());
+  if (temporary.origin !== origin() || !temporary.pathname.startsWith('/user_uploads/temporary/')) {
+    throw new NotFoundException();
+  }
+  const response = await fetchUpstream(temporary.origin, temporary.pathname + temporary.search);
+  if (!response.ok) throw new NotFoundException();
+  return response;
+}
+
+function filePaths(content: string): string[] {
+  return [...content.matchAll(/\]\((\/user_uploads\/\d+\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+\/[A-Za-z0-9_%.~-]+)\)/g)]
+    .map(match => match[1]);
+}
+
+export function messageView(message: Message) {
+  return {
+    id: message.id, sender_id: message.sender_id, sender: message.sender_full_name,
+    topic: message.subject, content: message.content.replace(/\/user_uploads\/[^\s)]+/g, 'вложение'),
+    files: filePaths(message.content).map((_, index) => index + 1)
+  };
+}

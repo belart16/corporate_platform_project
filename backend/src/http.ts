@@ -1,0 +1,65 @@
+import { BadRequestException, ServiceUnavailableException } from '@nestjs/common';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+
+export function fields(value: unknown, allowed: string[]): Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value) ||
+      Object.keys(value).some(key => !allowed.includes(key))) {
+    throw new BadRequestException('Неверные поля запроса');
+  }
+  return value as Record<string, unknown>;
+}
+
+export function text(value: unknown, max: number): string {
+  if (typeof value !== 'string' || value.length > max || !value.trim() || value.includes('\0')) {
+    throw new BadRequestException('Неверное текстовое поле');
+  }
+  return value;
+}
+
+export function numberId(value: unknown): number {
+  if ((typeof value !== 'number' && (typeof value !== 'string' || !/^\d+$/.test(value))) ||
+      !Number.isSafeInteger(Number(value)) || Number(value) < 1) {
+    throw new BadRequestException('Неверный идентификатор');
+  }
+  return Number(value);
+}
+
+export function uuid(value: unknown): string {
+  if (typeof value !== 'string' || !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value)) {
+    throw new BadRequestException('Неверный идентификатор');
+  }
+  return value.toLowerCase();
+}
+
+export async function fetchUpstream(origin: string, path: string, init: RequestInit = {}) {
+  try {
+    return await fetch(origin + path, { ...init, redirect: 'error', signal: AbortSignal.timeout(75_000) });
+  } catch {
+    throw new ServiceUnavailableException('Интеграция временно недоступна');
+  }
+}
+
+export async function download(response: Response, target: ServerResponse) {
+  const sizeLimit = 5 * 1024 * 1024;
+  if (!response.body || Number(response.headers.get('content-length')) > sizeLimit) {
+    throw new BadRequestException('Размер файла превышает 5 МиБ');
+  }
+  const chunks: Buffer[] = [];
+  let bytes = 0;
+  for await (const chunk of response.body) {
+    bytes += chunk.length;
+    if (bytes > sizeLimit) throw new BadRequestException('Размер файла превышает 5 МиБ');
+    chunks.push(Buffer.from(chunk));
+  }
+  target.writeHead(200, {
+    'Content-Type': 'application/octet-stream',
+    'Content-Disposition': 'attachment',
+    'X-Content-Type-Options': 'nosniff',
+    'Cache-Control': 'private, no-store'
+  });
+  target.end(Buffer.concat(chunks));
+}
+
+export function requestOrigin(request: IncomingMessage) {
+  return request.headers.origin;
+}

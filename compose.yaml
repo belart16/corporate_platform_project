@@ -1,0 +1,41 @@
+name: corp-e00
+services:
+  db:
+    image: postgres:17.12-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+    environment:
+      POSTGRES_DB: platform
+      POSTGRES_USER: platform
+      POSTGRES_PASSWORD: ${PLATFORM_DB_PASSWORD:?npm run setup}
+    volumes:
+      - platform-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "platform", "-d", "platform"]
+      interval: 3s
+      timeout: 2s
+      retries: 15
+  app:
+    image: corp-e00-app:local
+    build: .
+    environment: &platform-env
+      DATABASE_URL: postgres://platform:${PLATFORM_DB_PASSWORD:?npm run setup}@db/platform
+      PLATFORM_KEY: ${PLATFORM_KEY:?npm run setup}
+      PUBLIC_ORIGIN: ${E00_ORIGIN:-http://localhost:15173}
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${PLATFORM_PORT:-15173}:3000"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/health/ready').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 3s
+      timeout: 2s
+      retries: 20
+  worker:
+    image: corp-e00-app:local
+    command: ["node", "backend/dist/worker/main.js"]
+    environment: *platform-env
+    depends_on:
+      app:
+        condition: service_healthy
+volumes:
+  platform-db:

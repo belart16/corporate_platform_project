@@ -1,0 +1,50 @@
+services:
+  zammad-backup:
+    image: &zammad-image ghcr.io/zammad/zammad:7.3.1-0000@sha256:46921a3fdbcd9be8171d98347ff314892f354eee6fcde8bd11245d63200ddbf3
+    networks: [mail-e00]
+  zammad-elasticsearch:
+    image: elasticsearch:9.5.7@sha256:e6d7ea460831636c630a48611b661af5a4fc8e6e1afedd683a81d4ad10486008
+    environment:
+      ES_JAVA_OPTS: "-Xms512m -Xmx512m"
+    networks: [mail-e00]
+  zammad-init:
+    image: *zammad-image
+    environment:
+      ZAMMAD_FQDN: zammad-nginx:8080
+      ZAMMAD_HTTP_TYPE: http
+    networks: [mail-e00]
+  zammad-memcached:
+    image: memcached:1.6.45-alpine@sha256:084fb554292d1447bc2c68b80c2331b98834514f56c866bc21a61be3c2ee376d
+    networks: [mail-e00]
+  zammad-nginx:
+    image: *zammad-image
+    ports: !reset []
+    networks: [mail-e00]
+  zammad-postgresql:
+    image: postgres:17.12-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+    networks: [mail-e00]
+  zammad-railsserver:
+    image: *zammad-image
+    volumes:
+      - ./infra/fixtures:/e00/fixtures:ro
+    networks: [mail-e00]
+  zammad-redis:
+    image: redis:8.12-alpine@sha256:5af80107c1eeecb484a2269b80a26d12bfa6521787da4663bd9f19f60a163483
+    networks: [mail-e00]
+  zammad-scheduler:
+    image: *zammad-image
+    networks: [mail-e00]
+  zammad-websocket:
+    image: *zammad-image
+    networks: [mail-e00]
+  greenmail:
+    image: greenmail/standalone:2.1.15@sha256:309ba544ea482e5d4265d09921cdab07c8dad2cc4481d715c9b8ff5d3f0a149f
+    environment:
+      GREENMAIL_OPTS: >-
+        -Dgreenmail.setup.test.smtp -Dgreenmail.setup.test.imap
+        -Dgreenmail.hostname=0.0.0.0
+        -Dgreenmail.users=info:${E00_MAIL_PASSWORD}@example.test,marketing:${E00_MAIL_PASSWORD}@example.test,sender:${E00_MAIL_PASSWORD}@example.test
+    networks: [mail-e00]
+networks:
+  mail-e00:
+    internal: true

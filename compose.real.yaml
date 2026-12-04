@@ -1,0 +1,33 @@
+include:
+  - path:
+      - infra/upstream/zulip/compose.yaml
+      - infra/zulip.e00.yaml
+    project_directory: .
+  - path:
+      - infra/upstream/zammad/compose.yaml
+      - infra/zammad.e00.yaml
+    project_directory: .
+
+services:
+  app:
+    environment: &integration-env
+      ZULIP_ORIGIN: https://zulip.e00.test
+      NODE_EXTRA_CA_CERTS: /run/e00/zulip.crt
+      ZAMMAD_ORIGIN: http://zammad-nginx:8080
+      ZAMMAD_TOKEN: ${ZAMMAD_TOKEN:-}
+      ZAMMAD_WEBHOOK_SECRET: ${E00_WEBHOOK_SECRET:?npm run setup -- --integration}
+    networks: [default, zulip-e00, mail-e00]
+    volumes: &zulip-trust
+      - type: bind
+        source: ./secrets/zulip.crt
+        target: /run/e00/zulip.crt
+        read_only: true
+        bind:
+          create_host_path: false
+  worker:
+    environment:
+      <<: *integration-env
+      ZULIP_PROVISION_EMAIL: zulip-admin@example.test
+      ZULIP_PROVISION_KEY: ${ZULIP_PROVISION_KEY:-}
+    networks: [default, zulip-e00, mail-e00]
+    volumes: *zulip-trust

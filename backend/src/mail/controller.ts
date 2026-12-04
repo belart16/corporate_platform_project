@@ -1,0 +1,123 @@
+import {
+  BadRequestException, Body, ConflictException, Controller, ForbiddenException, Get, Headers,
+  NotFoundException, Param, Post, Req, Res, ServiceUnavailableException
+} from '@nestjs/common';
+import { createHash, randomUUID } from 'node:crypto';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { currentUser } from '../auth/session.js';
+import { db } from '../db.js';
+import { download, fields, numberId, text, uuid } from '../http.js';
+import { zammad, zammadRequest, type Article } from '../integrations/zammad/client.js';
+import { materialReference, mailboxReference, readSource, type Reference } from './store.js';
+import { signedBody } from './webhook.js';
+
+@Controller('api/v1')
+export class MailController {
+  @Get('mail/articles')
+  async list(@Req() request: IncomingMessage) {
+    const user = await currentUser(request);
+    const { rows } = await db.query<Reference>(
+      `SELECT a.*, m.address FROM mail_article a JOIN mailbox m USING (group_id)
+       JOIN mailbox_grant g USING (group_id) WHERE g.user_id = $1 ORDER BY a.article_id DESC LIMIT 25`, [user.id]
+    );
+    const result = [];
+    for (const ref of rows) {
+      try {
+        const { ticket, article } = await readSource(ref);
+        result.push({ id: ref.id, mailbox: ref.address, subject: article.subject || ticket.title });
+      } catch (error) {
+        if (!(error instanceof NotFoundException)) throw error;
+      }
+    }
+    return result;
+  }
+
+  @Get('mail/articles/:id')
+  async article(@Req() request: IncomingMessage, @Param('id') id: string) {
+    const user = await currentUser(request);
+    const ref = await materialReference(user.id, uuid(id));
+    const { article, ticket } = await readSource(ref);
+    const { rows: [access] } = await db.query<{ full: boolean; reply: boolean; allowed: string[] }>(
+      `SELECT EXISTS (SELECT 1 FROM mailbox_grant WHERE user_id = $1 AND group_id = $2) AS full,
+       EXISTS (SELECT 1 FROM mailbox_grant WHERE user_id = $1 AND group_id = $2 AND can_reply) AS reply,
+       ARRAY(SELECT DISTINCT unnest(attachment_ids) FROM task WHERE assignee_id = $1 AND source_id = $3) AS allowed`,
+      [user.id, ref.group_id, ref.id]
+    );
+    const files = article.attachments.filter(file => access.full || access.allowed.includes(String(file.id)));
+    return { id: ref.id, mailbox: ref.address, subject: article.subject || ticket.title, body: article.body,
+      canAssign: access.full, canReply: access.reply,
+      files: files.map(({ id, filename }) => ({ id, filename })) };
+  }
+
+  @Get('mail/articles/:id/files/:file')
+  async attachment(@Req() request: IncomingMessage, @Res() response: ServerResponse,
+    @Param('id') id: string, @Param('file') file: string) {
+    const user = await currentUser(request);
+    const fileId = numberId(file);
+    const ref = await materialReference(user.id, uuid(id), fileId);
+    const { article } = await readSource(ref);
+    if (!article.attachments.some(attachment => attachment.id === fileId)) throw new NotFoundException();
+    const upstream = await zammadRequest(`ticket_attachment/${ref.ticket_id}/${ref.article_id}/${fileId}`);
+    if (!upstream.ok) throw new NotFoundException();
+    await currentUser(request);
+    await materialReference(user.id, ref.id, fileId);
+    await download(upstream, response);
+  }
+
+  @Post('mail/replies')
+  async reply(@Req() request: IncomingMessage, @Body() input: unknown, @Headers('idempotency-key') key: string) {
+    const user = await currentUser(request);
+    const body = fields(input, ['sourceId', 'body', 'confirmed']);
+    if (body.confirmed !== true) throw new BadRequestException('Подтвердите отправку ответа');
+    const content = text(body.body, 4000);
+    const ref = await mailboxReference(user.id, uuid(body.sourceId), true);
+    const { ticket, article } = await readSource(ref);
+    if (!/^(?:[^<>\r\n]+<)?sender@example\.test>?$/i.test(article.from) || !article.message_id) {
+      throw new BadRequestException('Ответ разрешён только на синтетическое письмо стенда');
+    }
+    const requestHash = createHash('sha256').update(JSON.stringify([ref.id, content])).digest('hex');
+    const requestKey = uuid(key);
+    const id = randomUUID();
+    const reserved = await db.query(
+      `INSERT INTO mail_reply (id, actor_id, request_key, source_id, request_hash)
+       VALUES ($1, $2, $3, $4, $5) ON CONFLICT (actor_id, request_key) DO NOTHING`,
+      [id, user.id, requestKey, ref.id, requestHash]
+    );
+    if (!reserved.rowCount) {
+      const { rows: [saved] } = await db.query(
+        'SELECT id, request_hash, external_article_id FROM mail_reply WHERE actor_id = $1 AND request_key = $2',
+        [user.id, requestKey]
+      );
+      if (saved.request_hash !== requestHash) throw new ConflictException('Ключ уже использован для другого ответа');
+      return { id: saved.id, status: saved.external_article_id ? 'accepted' : 'verify_delivery' };
+    }
+    try {
+      const outgoing = await zammad<Article>('ticket_articles', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ticket_id: ticket.id, body: content, type: 'email', sender: 'Agent',
+          internal: false, to: 'sender@example.test', subject: 'Re: ' + (article.subject || ticket.title),
+          in_reply_to: article.message_id, references: article.message_id, content_type: 'text/plain' })
+      });
+      await db.query('UPDATE mail_reply SET external_article_id = $1 WHERE id = $2', [outgoing.id, id]);
+      return { id, status: 'accepted' };
+    } catch {
+      // A network failure can occur after acceptance. The intent stays reserved for verification.
+      return { id, status: 'verify_delivery' };
+    }
+  }
+}
+
+@Controller('internal')
+export class MailWebhookController {
+  @Post('zammad/webhook')
+  async receive(@Req() request: IncomingMessage & { rawBody?: Buffer }, @Body() body: { ticket?: { id?: number } },
+    @Headers('x-zammad-delivery') delivery: string, @Headers('x-hub-signature-256') signature: string) {
+    const secret = process.env.ZAMMAD_WEBHOOK_SECRET;
+    if (!secret) throw new ServiceUnavailableException();
+    if (!request.rawBody || !signedBody(request.rawBody, signature ?? '', secret)) throw new ForbiddenException();
+    if (!/^[\w-]{1,128}$/.test(delivery ?? '')) throw new BadRequestException();
+    await db.query('INSERT INTO mail_event(delivery_id,ticket_id) VALUES ($1,$2) ON CONFLICT DO NOTHING',
+      [delivery, numberId(body?.ticket?.id)]);
+    return { status: 'ok' };
+  }
+}

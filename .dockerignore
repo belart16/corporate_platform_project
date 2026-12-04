@@ -1,0 +1,11 @@
+.git
+.env*
+.npm-cache
+**/node_modules
+**/dist
+secrets
+backups
+docs
+infra
+test-results
+playwright-report
