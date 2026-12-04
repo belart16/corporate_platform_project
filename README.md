@@ -4,7 +4,7 @@
 
 ## С чего начать
 
-Текущий этап — [E00. Архитектурный фундамент](docs/plans/E00-foundation.md). Нужны PowerShell 7, Node.js 24 LTS, npm 11 и запущенный Docker Desktop с контекстом `desktop-linux`.
+[Функциональный срез E00 принят](docs/test-cases/E00-acceptance.md#результат-ручной-приёмки-04122026). Следующий этап — [E01. Пользователи, роли и структура](docs/plans/E01-identity.md), план на согласовании. Для локального запуска E00 нужны PowerShell 7, Node.js 24 LTS, npm 11 и запущенный Docker Desktop с контекстом `desktop-linux`.
 
 ### Базовый запуск
 
@@ -53,7 +53,7 @@ docker --context desktop-linux compose -p corp-e00 --env-file .env --env-file .e
 | [docs/Corporate_Platform_MVP.md](docs/Corporate_Platform_MVP.md) | Действующая спецификация, архитектура, эпики, истории и критерии приёмки. |
 | [docs/research/Corporate_Platform_Project.md](docs/research/Corporate_Platform_Project.md) | История проекта, интервью и фактические результаты проверок Zulip, Zammad и Nextcloud. |
 | [docs/adr/](docs/adr/README.md) | Уточнения архитектуры и новые решения с основаниями и последствиями. |
-| [docs/plans/](docs/plans/E00-foundation.md) | Планы реализации выбранных эпиков с привязкой к EN/US. Сюда же можно добавить планы проверки гипотез и задачи по техническому долгу. |
+| [docs/plans/](docs/plans/) | Планы реализации выбранных эпиков с привязкой к EN/US. Сюда же можно добавить планы проверки гипотез и задачи по техническому долгу. |
 | [docs/test-cases/](docs/test-cases/test-log.md) | Журнал прогонов, доказательства и сценарии ручной приёмки. Матрица тестов находится в §10.2 спецификации. |
 | [docs/runbooks/](docs/runbooks/README.md) | Проверенные инструкции по запуску стендов, обновлению и восстановлению. |
 | `frontend/` | Веб-приложение на React и Vite. |
