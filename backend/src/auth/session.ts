@@ -22,7 +22,17 @@ function token(request: IncomingMessage) {
 }
 
 export function requireOrigin(request: IncomingMessage) {
-  if (requestOrigin(request) !== origin()) throw new ForbiddenException('Недопустимый источник запроса');
+  const configuredOrigin = origin();
+  const supplied = requestOrigin(request);
+  if (supplied === configuredOrigin) return;
+
+  const loopback = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.exec(configuredOrigin);
+  if (loopback) {
+    const alias = loopback[1] === 'localhost' ? '127.0.0.1' : 'localhost';
+    const host = alias + (loopback[2] ?? '');
+    if (supplied === `http://${host}` && request.headers.host === host) return;
+  }
+  throw new ForbiddenException('Недопустимый источник запроса');
 }
 
 export async function currentUser(request: IncomingMessage): Promise<User> {

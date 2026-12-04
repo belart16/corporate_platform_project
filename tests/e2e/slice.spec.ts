@@ -14,6 +14,31 @@ async function login(browser: Browser, letter: 'A' | 'B' | 'C', origin: string) 
   return { context, id: (await response.json()).id, api: context.request };
 }
 
+test('EN-002 вход через форму по обоим локальным адресам', async ({ browser, baseURL }) => {
+  const site = new URL(baseURL!);
+  test.skip(site.protocol !== 'http:' || !['localhost', '127.0.0.1'].includes(site.hostname),
+    'Проверка двух адресов применяется к локальному HTTP-стенду.');
+
+  for (const host of ['localhost', '127.0.0.1']) {
+    site.hostname = host;
+    const page = await browser.newPage();
+    try {
+      await page.goto(site.origin);
+      await page.getByLabel('Тестовая почта').fill('person-a@example.test');
+      await page.getByLabel('Пароль').fill(local().E00_PERSON_A_PASSWORD);
+      const loginResponse = page.waitForResponse(site.origin + '/api/v1/auth/login');
+      await page.getByRole('button', { name: 'Войти', exact: true }).click();
+      expect((await loginResponse).status()).toBe(201);
+      const profile = await page.request.get(site.origin + '/api/v1/me');
+      expect(await profile.json()).toMatchObject({ email: 'person-a@example.test', display_name: 'Назначающий' });
+      await page.getByRole('button', { name: 'Выйти', exact: true }).click();
+      await expect(page.getByRole('button', { name: 'Войти', exact: true })).toBeVisible();
+    } finally {
+      await page.context().close();
+    }
+  }
+});
+
 test('EN-004 письмо → поручение → уведомление → результат, третьему доступ запрещён', async ({ browser, baseURL }) => {
   const a = await login(browser, 'A', baseURL!);
   const b = await login(browser, 'B', baseURL!);
