@@ -3,12 +3,14 @@ import { createRoot } from 'react-dom/client';
 import './style.css';
 
 type Person = { id: string; display_name: string };
+type Profile = Person & { email: string; session_expires_at: string };
 type Mail = { id: string; mailbox: string; subject: string };
 type Article = Mail & { body: string; canAssign: boolean; canReply: boolean; files: { id: number; filename: string }[] };
 type Task = { id: string; assignee_id: string; source_id: string; instruction: string; due_at: string; result: string | null };
 type Message = { id: number; sender: string; content: string; files: number[] };
 type Notice = { task_id: string };
-type Section = 'Чаты' | 'Входящая почта' | 'Поручения';
+const modules = ['Чаты', 'Входящая почта', 'Поручения'] as const;
+type Section = typeof modules[number] | 'Профиль';
 
 const api = '/api/v1';
 
@@ -30,8 +32,53 @@ async function request<T>(path: string, method = 'GET', data?: unknown, key?: st
 }
 
 function App() {
-  const [user, setUser] = useState<Person | null>();
+  const [session, setSession] = useState<{ user?: Profile | null; message?: string }>({});
+  const [signingIn, setSigningIn] = useState(false);
+
+  useEffect(() => {
+    request<Profile>('/me').then(user => setSession({ user })).catch((error: unknown) => {
+      if (error instanceof RequestError && error.status === 401) {
+        setSession({ user: null });
+        return;
+      }
+      setSession({ user: null, message: error instanceof Error ? error.message : 'Не удалось проверить сессию' });
+    });
+  }, []);
+
+  async function logIn(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const values = new FormData(event.currentTarget);
+    setSigningIn(true);
+    setSession({ user: null });
+    try {
+      const user = await request<Profile>('/auth/login', 'POST', Object.fromEntries(values));
+      setSession({ user });
+    } catch (error) {
+      setSession({ user: null, message: error instanceof Error ? error.message : 'Не удалось войти' });
+    } finally {
+      setSigningIn(false);
+    }
+  }
+
+  const { user, message } = session;
+  if (user === undefined) return <main className="shell"><p role="status">Загрузка…</p></main>;
+  if (!user) return <main className="login shell">
+    <h1>Корпоративная платформа</h1>
+    {message && <p role="alert">{message}</p>}
+    <form className="panel" onSubmit={logIn}>
+      <label>Тестовая почта<input type="email" name="email" autoComplete="username" required /></label>
+      <label>Пароль<input type="password" name="password" autoComplete="current-password" required /></label>
+      <button disabled={signingIn}>{signingIn ? 'Вход…' : 'Войти'}</button>
+    </form>
+  </main>;
+
+  return <Workspace user={user} endSession={message =>
+    setSession(current => current.user === user ? { user: null, message } : current)} />;
+}
+
+function Workspace({ user, endSession }: { user: Profile; endSession: (message?: string) => void }) {
   const [error, setError] = useState('');
+  const [signingOut, setSigningOut] = useState(false);
   const [section, setSection] = useState<Section>('Чаты');
   const [people, setPeople] = useState<Person[]>([]);
   const [notices, setNotices] = useState<Notice[]>([]);
@@ -39,19 +86,14 @@ function App() {
   const [taskId, setTaskId] = useState(() => new URLSearchParams(location.search).get('task'));
 
   function fail(error: unknown) {
-    if (error instanceof RequestError && error.status === 401) setUser(null);
+    if (error instanceof RequestError && error.status === 401) {
+      endSession('Сессия завершилась. Войдите снова.');
+      return;
+    }
     setError(error instanceof Error ? error.message : 'Запрос не выполнен');
   }
 
   useEffect(() => {
-    request<Person>('/me').then(setUser).catch(error => {
-      setUser(null);
-      if (!(error instanceof RequestError && error.status === 401)) fail(error);
-    });
-  }, []);
-
-  useEffect(() => {
-    if (!user) return;
     request<Person[]>('/people').then(setPeople).catch(fail);
     const refresh = () => request<Notice[]>('/notifications').then(setNotices).catch(fail);
     void refresh();
@@ -59,12 +101,15 @@ function App() {
     return () => clearInterval(timer);
   }, [user]);
 
-  async function logIn(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    setError('');
-    const values = new FormData(event.currentTarget);
-    try { setUser(await request<Person>('/auth/login', 'POST', Object.fromEntries(values))); }
-    catch (error) { fail(error); }
+  async function logOut() {
+    setSigningOut(true);
+    try {
+      await request('/auth/logout', 'POST');
+      endSession();
+    } catch (error) {
+      setSigningOut(false);
+      fail(error);
+    }
   }
 
   function open(section: Section, id?: string) {
@@ -76,27 +121,23 @@ function App() {
     history.replaceState(null, '', query);
   }
 
-  if (user === undefined) return <main className="shell"><p role="status">Загрузка…</p></main>;
-  if (!user) return <main className="login shell">
-    <h1>Корпоративная платформа</h1>
-    <form className="panel" onSubmit={logIn}>
-      <label>Тестовая почта<input type="email" name="email" autoComplete="username" required /></label>
-      <label>Пароль<input type="password" name="password" autoComplete="current-password" required /></label>
-      <button>Войти</button>
-    </form>
-    {error && <p role="alert">{error}</p>}
-  </main>;
-
   const activeSection = taskId ? 'Поручения' : articleId ? 'Входящая почта' : section;
   const recipients = people.filter(person => person.id !== user.id);
   return <main className="shell">
     <header>
       <h1>Корпоративная платформа</h1>
-      <div>{user.display_name} <button type="button" className="secondary" onClick={() =>
-        request('/auth/logout', 'POST').then(() => { setUser(null); setNotices([]); setPeople([]); }).catch(fail)}>Выйти</button></div>
+      <div className="account">
+        <button type="button" className="secondary account-profile" aria-label="Профиль"
+          aria-current={activeSection === 'Профиль' ? 'page' : undefined} onClick={() => open('Профиль')}>
+          <strong>{user.display_name}</strong><span className="meta">Профиль</span>
+        </button>
+        <button type="button" className="secondary" disabled={signingOut} onClick={logOut}>
+          {signingOut ? 'Выход…' : 'Выйти'}
+        </button>
+      </div>
     </header>
     <nav aria-label="Разделы">
-      {(['Чаты', 'Входящая почта', 'Поручения'] as Section[]).map(label =>
+      {modules.map(label =>
         <button type="button" key={label} aria-current={label === activeSection ? 'page' : undefined}
           onClick={() => open(label)}>{label}</button>)}
       {notices.length > 0 && <button className="secondary" type="button" onClick={() => open('Поручения', notices[0].task_id)}>
@@ -104,6 +145,16 @@ function App() {
       </button>}
     </nav>
     {error && <p role="alert">{error}</p>}
+    {activeSection === 'Профиль' && <section className="profile" aria-labelledby="profile-title">
+      <h2 id="profile-title">Профиль</h2>
+      <dl className="profile-details panel">
+        <div><dt>Имя</dt><dd>{user.display_name}</dd></div>
+        <div><dt>Учётная запись</dt><dd>{user.email}</dd></div>
+        <div><dt>Сессия действует до</dt><dd><time dateTime={user.session_expires_at}>
+          {new Date(user.session_expires_at).toLocaleString('ru-RU', { dateStyle: 'long', timeStyle: 'short' })}
+        </time></dd></div>
+      </dl>
+    </section>}
     {activeSection === 'Чаты' && <Chats people={recipients} fail={fail} />}
     {activeSection === 'Входящая почта' && <Inbox id={articleId} people={recipients}
       openArticle={id => open('Входящая почта', id)} openTask={id => open('Поручения', id)} fail={fail} />}

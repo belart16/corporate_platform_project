@@ -43,11 +43,19 @@ test('EN-004 письмо → поручение → уведомление → 
   const a = await login(browser, 'A', baseURL!);
   const b = await login(browser, 'B', baseURL!);
   const c = await login(browser, 'C', baseURL!);
-  const list = async () => (await a.api.get('/api/v1/mail/articles')).json();
-  await expect.poll(async () => (await list()).map((item: { mailbox: string }) => item.mailbox),
+  const list = async (): Promise<{ id: string; mailbox: string; subject: string }[]> =>
+    (await a.api.get('/api/v1/mail/articles')).json();
+  await expect.poll(async () => (await list()).map(item => item.mailbox),
     { timeout: 80_000 }).toEqual(expect.arrayContaining(['info@example.test', 'marketing@example.test']));
-  const source = (await list()).find((item: { mailbox: string }) => item.mailbox === 'info@example.test');
+  const observerTasks = await c.api.get('/api/v1/tasks');
+  expect(observerTasks.status()).toBe(200);
+  const observerSources = new Set((await observerTasks.json())
+    .map((task: { source_id: string }) => task.source_id));
+  const source = (await list()).find(item => /^E00 (info|marketing) — синтетическое письмо$/.test(item.subject) &&
+    !observerSources.has(item.id));
+  if (!source) throw new Error('Для проверки нужен исходный материал, который ранее не выдавался наблюдателю.');
   const sourceUrl = '/api/v1/mail/articles/' + source.id;
+  expect((await c.api.get(sourceUrl)).status()).toBe(404);
   const article = await (await a.api.get(sourceUrl)).json();
   expect(article.body).toContain('Синтетическое письмо');
   expect(article.files).toHaveLength(2);
@@ -77,8 +85,12 @@ test('EN-004 письмо → поручение → уведомление → 
   expect((await b.api.get(taskUrl)).status()).toBe(200);
   expect((await b.api.get(fileUrl)).status()).toBe(200);
   expect((await b.api.get(unsharedFileUrl)).status()).toBe(404);
-  for (const path of [taskUrl, sourceUrl, fileUrl]) expect((await c.api.get(path)).status()).toBe(404);
-  expect(await (await c.api.get('/api/v1/notifications')).json()).toEqual([]);
+  for (const path of [taskUrl, sourceUrl, fileUrl]) {
+    expect((await c.api.get(path)).status(), path).toBe(404);
+  }
+  const observerNotices = await c.api.get('/api/v1/notifications');
+  expect(observerNotices.status()).toBe(200);
+  expect(await observerNotices.json()).not.toContainEqual(expect.objectContaining({ task_id: task }));
   expect((await c.api.post(taskUrl + '/result', { data: { result: 'чужой результат' } })).status()).toBe(404);
   const cPage = await c.context.newPage();
   await cPage.setViewportSize({ width: 390, height: 844 });

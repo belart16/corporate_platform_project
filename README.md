@@ -4,7 +4,7 @@
 
 ## С чего начать
 
-[Функциональный срез E00 принят](docs/test-cases/E00-acceptance.md#результат-ручной-приёмки-04122026). План [E01. Пользователи, роли и структура](docs/plans/E01-identity.md) согласован 05.12.2026. Следующая продуктовая задача — US-001 «Один вход». Для локального запуска E00 нужны PowerShell 7, Node.js 24 LTS, npm 11 и запущенный Docker Desktop с контекстом `desktop-linux`.
+[Функциональный срез E00 принят](docs/test-cases/E00-acceptance.md#результат-ручной-приёмки-04122026). План [E01. Пользователи, роли и структура](docs/plans/E01-identity.md) согласован 05.12.2026. Шаг [US-001 «Один вход»](docs/plans/E01-identity.md#us-001-проверка-владельцем) готов к проверке владельцем. Для локального запуска нужны PowerShell 7, Node.js 24 LTS, npm 11 и запущенный Docker Desktop с контекстом `desktop-linux`.
 
 ### Базовый запуск
 
@@ -70,6 +70,14 @@ docker --context desktop-linux compose -p corp-e00 --env-file .env --env-file .e
 npm.cmd run dev:check
 ```
 
+После изменения кода обновите образ приложения и worker на подготовленном стенде. Для целевой проверки US-001 нужен локальный контур `corp-e00`, синтетический пользователь A и доступ к PostgreSQL контейнера через Docker.
+
+```powershell
+docker --context desktop-linux compose -p corp-e00 --env-file .env --env-file .env.integration --env-file .env.runtime -f compose.yaml -f compose.real.yaml up -d --no-deps --build --wait --wait-timeout 120 app worker
+npm.cmd run dev:check
+npm.cmd run test:real -- --output=test-results/e01-identity --grep US-001
+```
+
 ## Структура проекта
 
 | Путь | Что здесь хранится |
@@ -84,7 +92,7 @@ npm.cmd run dev:check
 | `backend/` | NestJS, миграции PostgreSQL, интеграции Zulip и Zammad, фоновый процесс в `src/worker/`. |
 | `infra/` | Сценарии PowerShell, конфигурации локальных сервисов и подготовка синтетических данных. |
 | `tests/e2e/` | Сквозные сценарии Playwright. Тесты отдельных модулей живут рядом с кодом или в тестовой папке приложения. |
-| [docs/openapi.e00.json](docs/openapi.e00.json) | Контракт маршрутов среза. |
+| [docs/openapi.e00.json](docs/openapi.e00.json) | Контракт маршрутов среза E00 и общего входа US-001. |
 | [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) | Реестр фактически подключённых компонентов и заимствований. |
 
 При расхождениях в требованиях к MVP действует спецификация. По итогам эксперимента план ссылается на доказательство в журнале, а утверждённые изменения архитектуры фиксируются в ADR.

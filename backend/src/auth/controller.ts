@@ -1,6 +1,6 @@
 import { Body, Controller, Get, Post, Req, Res } from '@nestjs/common';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { currentUser, login, logout } from './session.js';
+import { currentUser, login, logout, profile } from './session.js';
 
 @Controller('api/v1')
 export class AuthController {
@@ -16,7 +16,6 @@ export class AuthController {
 
   @Get('me')
   async me(@Req() request: IncomingMessage) {
-    const user = await currentUser(request);
-    return { id: user.id, email: user.email, display_name: user.display_name };
+    return profile(await currentUser(request));
   }
 }

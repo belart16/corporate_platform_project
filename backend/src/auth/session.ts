@@ -7,7 +7,8 @@ import { db } from '../db.js';
 import { fields, requestOrigin, text } from '../http.js';
 import { verifyPassword } from './crypto.js';
 
-export type User = { id: string; email: string; display_name: string; technician: boolean };
+type User = { id: string; email: string; display_name: string; technician: boolean };
+type SessionUser = User & { session_expires_at: Date };
 const maxAge = 8 * 60 * 60;
 const attempts = new Map<string, { count: number; until: number }>();
 const hash = (token: string) => createHash('sha256').update(token).digest('hex');
@@ -35,17 +36,21 @@ export function requireOrigin(request: IncomingMessage) {
   throw new ForbiddenException('Недопустимый источник запроса');
 }
 
-export async function currentUser(request: IncomingMessage): Promise<User> {
+export async function currentUser(request: IncomingMessage): Promise<SessionUser> {
   if (request.method !== 'GET' && request.method !== 'HEAD') requireOrigin(request);
   const value = token(request);
   if (!/^[0-9a-f]{64}$/.test(value)) throw new UnauthorizedException('Войдите в платформу');
-  const { rows } = await db.query<User>(
-    `SELECT u.id, u.email, u.display_name, u.technician
+  const { rows } = await db.query<SessionUser>(
+    `SELECT u.id, u.email, u.display_name, u.technician, s.expires_at AS session_expires_at
      FROM app_session s JOIN app_user u ON u.id = s.user_id
      WHERE s.token_hash = $1 AND s.expires_at > now() AND u.active`, [hash(value)]
   );
   if (!rows[0]) throw new UnauthorizedException('Войдите в платформу');
   return rows[0];
+}
+
+export function profile({ id, email, display_name, session_expires_at }: SessionUser) {
+  return { id, email, display_name, session_expires_at };
 }
 
 function setCookie(response: ServerResponse, value: string, age: number) {
@@ -74,12 +79,13 @@ export async function login(request: IncomingMessage, response: ServerResponse, 
     throw new UnauthorizedException('Неверный адрес или пароль');
   }
   const session = randomBytes(32).toString('hex');
-  await db.query(
-    `INSERT INTO app_session (token_hash, user_id, expires_at) VALUES ($1, $2, now() + $3 * interval '1 second')`,
+  const { rows: [created] } = await db.query<Pick<SessionUser, 'session_expires_at'>>(
+    `INSERT INTO app_session (token_hash, user_id, expires_at) VALUES ($1, $2, now() + $3 * interval '1 second')
+     RETURNING expires_at AS session_expires_at`,
     [hash(session), user.id, maxAge]
   );
   setCookie(response, session, maxAge);
-  return { id: user.id, display_name: user.display_name };
+  return profile({ ...user, ...created });
 }
 
 export async function logout(request: IncomingMessage, response: ServerResponse) {

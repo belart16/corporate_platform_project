@@ -1,8 +1,8 @@
 {
   "openapi": "3.1.0",
   "info": {
-    "title": "Корпоративная платформа · E00",
-    "version": "0.1.0"
+    "title": "Корпоративная платформа · E00 и US-001",
+    "version": "0.2.0"
   },
   "servers": [
     {
@@ -92,7 +92,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Person"
+                  "$ref": "#/components/schemas/Profile"
                 }
               }
             }
@@ -1533,12 +1533,18 @@
           "email": {
             "type": "string",
             "format": "email"
+          },
+          "session_expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Серверный срок окончания текущей сессии"
           }
         },
         "required": [
           "id",
           "display_name",
-          "email"
+          "email",
+          "session_expires_at"
         ],
         "additionalProperties": false
       },
