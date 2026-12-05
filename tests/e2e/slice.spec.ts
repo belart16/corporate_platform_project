@@ -1,4 +1,5 @@
 import { expect, test, type Browser } from '@playwright/test';
+import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { parseEnv } from 'node:util';
@@ -105,6 +106,92 @@ test('EN-004 письмо → поручение → уведомление → 
   await expect(bPage.getByText('Расчёт проверен', { exact: true })).toBeVisible();
   expect((await (await a.api.get(taskUrl)).json()).result).toBe('Расчёт проверен');
   console.log(`EN-004 source=${source.id} file=${file.id} task=${task} notification=${task} C=404`);
+});
+
+test('T-012 отзыв чтения ящика сохраняет только материалы выданного поручения', async ({ browser, playwright, baseURL }) => {
+  const site = new URL(baseURL!);
+  test.skip(site.protocol !== 'http:' || site.port !== '15173' || !['localhost', '127.0.0.1'].includes(site.hostname),
+    'Фикстура предназначена для локального corp-e00.');
+
+  const a = await login(browser, 'A', site.origin);
+  const employee = await playwright.request.newContext({ baseURL: site.origin, extraHTTPHeaders: { Origin: site.origin } });
+  const userId = randomUUID();
+  const taskId = randomUUID();
+  const email = `t012-${userId}@example.test`;
+  const password = randomUUID();
+  const mailboxUrl = '/api/v1/mail/articles';
+  const compose = ['--context', 'desktop-linux', 'compose', '-p', 'corp-e00', '--env-file', '.env',
+    '--env-file', '.env.integration', '--env-file', '.env.runtime', '-f', 'compose.yaml', '-f', 'compose.real.yaml'];
+  // PostgreSQL задаёт два основания, проверки выполняет приложение через реальные маршруты.
+  function fixture(sql: string, inputs: Record<string, string | number> = {}) {
+    execFileSync('docker', [...compose, 'exec', '-T', 'worker', 'node', '--input-type=module', '-e', `
+      import { readFileSync } from 'node:fs';
+      import { db, transaction } from './backend/dist/db.js';
+      import { hashPassword } from './backend/dist/auth/crypto.js';
+      const { userId, taskId, email, password, sourceId, fileId } = JSON.parse(readFileSync(0, 'utf8'));
+      try { await transaction(async client => { ${sql} }); } finally { await db.end(); }
+    `], { input: JSON.stringify({ userId, taskId, email, ...inputs }), timeout: 25_000 });
+  }
+
+  try {
+    const list = await a.api.get(mailboxUrl);
+    expect(list.status()).toBe(200);
+    const entries: { id: string; mailbox: string; subject: string }[] = await list.json();
+    const seed = /^E00 (info|marketing) — синтетическое письмо$/;
+    const source = entries.find(item => seed.test(item.subject));
+    const otherSource = entries.find(item => seed.test(item.subject) && item.mailbox !== source?.mailbox);
+    if (!source || !otherSource) throw new Error('В обоих ящиках должны быть исходные письма E00.');
+    const articleUrl = `${mailboxUrl}/${source.id}`;
+    const original = await a.api.get(articleUrl);
+    expect(original.status()).toBe(200);
+    const { files }: { files: { id: number; filename: string }[] } = await original.json();
+    expect(files).toHaveLength(2);
+    const [shared, unshared] = files;
+
+    fixture(`
+      await client.query('INSERT INTO app_user (id, email, password_hash, display_name) VALUES ($1, $2, $3, $4)',
+        [userId, email, await hashPassword(password), 'T-012']);
+      await client.query('INSERT INTO mailbox_grant (user_id, group_id) SELECT $1, group_id FROM mail_article WHERE id = $2',
+        [userId, sourceId]);
+      await client.query(
+        'INSERT INTO task (id, creator_id, assignee_id, source_id, instruction, due_at, attachment_ids, request_key, request_hash) ' +
+        'VALUES ($1, $2, $2, $3, $4, now(), ARRAY[$5::bigint], $1, $4)', [taskId, userId, sourceId, 'T-012', fileId]);
+    `, { sourceId: source.id, fileId: shared.id, password });
+
+    expect((await employee.post('/api/v1/auth/login', { data: { email, password } })).status()).toBe(201);
+    const visible = await employee.get(mailboxUrl);
+    expect(visible.status()).toBe(200);
+    expect(await visible.json()).toContainEqual(source);
+    expect((await employee.get(`${mailboxUrl}/${otherSource.id}`)).status()).toBe(404);
+    expect((await employee.get(`${articleUrl}/files/${unshared.id}`)).status()).toBe(200);
+    expect((await employee.post('/api/v1/mail/replies', {
+      headers: { 'Idempotency-Key': randomUUID() }, data: { sourceId: source.id, body: 'Синтетический ответ', confirmed: true }
+    })).status()).toBe(404);
+
+    fixture("await client.query('DELETE FROM mailbox_grant WHERE user_id = $1', [userId]);");
+
+    const revoked = await employee.get(mailboxUrl);
+    expect(revoked.status()).toBe(200);
+    expect(await revoked.json()).toEqual([]);
+    expect((await employee.get(`/api/v1/tasks/${taskId}`)).status()).toBe(200);
+    const remaining = await employee.get(articleUrl);
+    expect(remaining.status()).toBe(200);
+    expect(await remaining.json()).toMatchObject({ canAssign: false, canReply: false, files: [shared] });
+    expect((await employee.get(`${articleUrl}/files/${shared.id}`)).status()).toBe(200);
+    expect((await employee.get(`${articleUrl}/files/${unshared.id}`)).status()).toBe(404);
+  } finally {
+    try {
+      fixture(`
+        await client.query('DELETE FROM app_session WHERE user_id = $1', [userId]);
+        await client.query('DELETE FROM mailbox_grant WHERE user_id = $1', [userId]);
+        await client.query('DELETE FROM task WHERE id = $1 AND assignee_id = $2', [taskId, userId]);
+        await client.query('DELETE FROM app_user WHERE id = $1 AND email = $2', [userId, email]);
+      `);
+    } finally {
+      await employee.dispose();
+      await a.context.close();
+    }
+  }
 });
 
 test('EN-002 чат использует отдельные личности Zulip', async ({ browser, baseURL }) => {
