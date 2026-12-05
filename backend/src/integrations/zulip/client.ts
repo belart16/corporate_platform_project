@@ -1,4 +1,5 @@
 import { BadRequestException, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
+import { createHmac } from 'node:crypto';
 import { unseal, seal } from '../../auth/crypto.js';
 import { db } from '../../db.js';
 import { fetchUpstream } from '../../http.js';
@@ -25,7 +26,7 @@ export async function zulip<T>(path: string, credential?: Credential, init: Requ
 
 export async function individual(userId: string): Promise<Credential> {
   const { rows: [row] } = await db.query<{ email: string; credential: string }>(
-    'SELECT email, credential FROM zulip_identity WHERE user_id = $1 AND NOT revoke_pending', [userId]
+    "SELECT email, credential FROM zulip_identity WHERE user_id = $1 AND NOT revoke_pending AND credential <> ''", [userId]
   );
   if (!row) throw new NotFoundException('Учётная запись Zulip недоступна');
   return { email: row.email, key: unseal(row.credential, userId) };
@@ -46,11 +47,20 @@ export function provisioner(): Credential {
   return { email, key };
 }
 
+export function zulipUserPassword(email: string): string {
+  const key = process.env.PLATFORM_KEY;
+  if (!key || !/^[a-f0-9]{64}$/i.test(key)) throw new Error('PLATFORM_KEY не настроен.');
+  return 'Aa9' + createHmac('sha256', key).update('zulip:' + email).digest('hex');
+}
+
+type UpstreamUser = { user_id: number; delivery_email: string | null; email: string; is_active: boolean };
+const matchesEmail = (user: UpstreamUser, email: string) => (user.delivery_email || user.email).toLowerCase() === email;
+
 export async function provision(userId: string, email: string, name: string, password: string, admin: Credential) {
   let created: number | undefined;
   let identity: Credential;
   try {
-    // On retry, prove ownership of the exact fixture identity with its individual password.
+    // A previous attempt can have created this identity before a lost response.
     identity = await keyFor(email, password);
   } catch (error) {
     if (!(error instanceof NotFoundException || error instanceof BadRequestException)) throw error;
@@ -59,11 +69,12 @@ export async function provision(userId: string, email: string, name: string, pas
     }));
     identity = await keyFor(email, password);
   }
-  const own = await zulip<{ user_id: number; delivery_email: string; email: string; is_active: boolean }>('users/me', identity);
-  if ((own.delivery_email || own.email).toLowerCase() !== email || !own.is_active ||
+  const own = await zulip<UpstreamUser>('users/me', identity);
+  if (!matchesEmail(own, email) || !own.is_active ||
       (created !== undefined && own.user_id !== created)) throw new Error('Личность Zulip не совпала');
   await db.query(
-    `INSERT INTO zulip_identity (user_id, external_id, email, credential) VALUES ($1, $2, $3, $4)
+    `INSERT INTO zulip_identity (user_id, external_id, email, credential, revoke_pending)
+     SELECT id, $2, $3, $4, NOT active FROM app_user WHERE id = $1
      ON CONFLICT (user_id) DO NOTHING`, [userId, own.user_id, identity.email, seal(identity.key, userId)]
   );
   return own.user_id;
@@ -81,17 +92,21 @@ export async function history(credential: Credential, search?: string) {
   return (await zulip<{ messages: Message[] }>('messages?' + params, credential)).messages;
 }
 
-export async function revokeDisabled() {
-  if (!process.env.ZULIP_PROVISION_KEY) return;
-  const { rows } = await db.query<{ user_id: string; external_id: string }>(
-    'SELECT user_id, external_id FROM zulip_identity WHERE revoke_pending LIMIT 10'
-  );
-  for (const row of rows) {
-    const admin = provisioner();
-    const { user } = await zulip<{ user: { is_active: boolean } }>('users/' + row.external_id, admin);
-    if (user.is_active) await zulip('users/' + row.external_id, admin, { method: 'DELETE' });
-    await db.query("UPDATE zulip_identity SET revoke_pending = false, credential = '' WHERE user_id = $1", [row.user_id]);
-  }
+export async function revokeZulip(externalId: string) {
+  const admin = provisioner();
+  const { user } = await zulip<{ user: UpstreamUser }>('users/' + externalId, admin);
+  if (user.is_active) await zulip('users/' + externalId, admin, { method: 'DELETE' });
+}
+
+export async function revokeUnlinkedZulip(email: string) {
+  const admin = provisioner();
+  const { members } = await zulip<{ members: UpstreamUser[] }>('users?client_gravatar=false', admin);
+  const remote = members.find(member => matchesEmail(member, email));
+  if (!remote?.is_active) return;
+  const identity = await keyFor(email, zulipUserPassword(email));
+  const own = await zulip<UpstreamUser>('users/me', identity);
+  if (own.user_id !== remote.user_id || !matchesEmail(own, email)) throw new Error('Личность Zulip не совпала');
+  await zulip('users/' + own.user_id, admin, { method: 'DELETE' });
 }
 
 export async function visibleMessage(messageId: number, credential: Credential) {

@@ -1,7 +1,7 @@
 import { setInterval } from 'node:timers/promises';
 import { db } from '../db.js';
-import { revokeDisabled } from '../integrations/zulip/client.js';
 import { consumeWebhooks, syncMailbox } from '../mail/store.js';
+import { processChatJobs } from '../staff/chat-jobs.js';
 
 async function deliverNotifications() {
   await db.query(
@@ -16,8 +16,12 @@ async function deliverNotifications() {
 }
 
 let syncAt = 0;
+let chatTick: Promise<void> | undefined;
 const timer = setInterval(2000);
 for await (const _ of timer) {
+  chatTick ??= processChatJobs()
+    .catch(() => console.error('Подготовка и отзыв Zulip: повтор запланирован'))
+    .finally(() => { chatTick = undefined; });
   const reconcile = async () => {
     if (!process.env.ZAMMAD_TOKEN) return;
     await consumeWebhooks();
@@ -26,8 +30,8 @@ for await (const _ of timer) {
       await syncMailbox();
     }
   };
-  const results = await Promise.allSettled([deliverNotifications(), revokeDisabled(), reconcile()]);
+  const results = await Promise.allSettled([deliverNotifications(), reconcile()]);
   for (const [index, result] of results.entries()) {
-    if (result.status === 'rejected') console.error(['Уведомления', 'Отзыв Zulip', 'Сверка Zammad'][index] + ': повтор запланирован');
+    if (result.status === 'rejected') console.error(['Уведомления', 'Сверка Zammad'][index] + ': повтор запланирован');
   }
 }

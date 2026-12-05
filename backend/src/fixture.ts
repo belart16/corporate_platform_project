@@ -1,8 +1,8 @@
-import { createHmac, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { text } from 'node:stream/consumers';
 import { hashPassword } from './auth/crypto.js';
 import { db, migrate } from './db.js';
-import { history, individual, provision, provisioner, zulip } from './integrations/zulip/client.js';
+import { history, individual, provision, provisioner, zulip, zulipUserPassword } from './integrations/zulip/client.js';
 
 const fixture = JSON.parse(await text(process.stdin)) as { passwords: Record<string, string>; groups: Record<string, number> };
 try {
@@ -29,7 +29,7 @@ try {
         [id, user.email, await hashPassword(fixture.passwords[user.key]), user.name, user.technician]);
     }
     if (!user.technician) {
-      const password = 'Aa9' + createHmac('sha256', process.env.PLATFORM_KEY!).update('zulip:' + user.email).digest('hex');
+      const password = zulipUserPassword(user.email);
       const external = await provision(id, user.email, user.name, password, provisioner());
       console.log(`Zulip: ${user.key} → user_id=${external}`);
       if (user.key === 'A') {

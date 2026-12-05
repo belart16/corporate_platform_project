@@ -1,15 +1,16 @@
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
+import { Staff } from './staff';
 import './style.css';
 
 type Person = { id: string; display_name: string };
-type Profile = Person & { email: string; session_expires_at: string };
+type Profile = Person & { email: string; session_expires_at: string; can_manage_staff: boolean };
 type Mail = { id: string; mailbox: string; subject: string };
 type Article = Mail & { body: string; canAssign: boolean; canReply: boolean; files: { id: number; filename: string }[] };
 type Task = { id: string; assignee_id: string; source_id: string; instruction: string; due_at: string; result: string | null };
 type Message = { id: number; sender: string; content: string; files: number[] };
 type Notice = { task_id: string };
-const modules = ['Чаты', 'Входящая почта', 'Поручения'] as const;
+const modules = ['Чаты', 'Входящая почта', 'Поручения', 'Сотрудники'] as const;
 type Section = typeof modules[number] | 'Профиль';
 
 const api = '/api/v1';
@@ -101,13 +102,13 @@ function Workspace({ user, endSession }: { user: Profile; endSession: (message?:
   const [articleId, setArticleId] = useState(() => new URLSearchParams(location.search).get('article'));
   const [taskId, setTaskId] = useState(() => new URLSearchParams(location.search).get('task'));
 
-  function fail(error: unknown) {
+  const fail = useCallback((error: unknown) => {
     if (error instanceof RequestError && error.status === 401) {
       endSession('Сессия завершилась. Войдите снова.');
       return;
     }
     setError(error instanceof Error ? error.message : 'Запрос не выполнен');
-  }
+  }, [endSession]);
 
   useEffect(() => {
     request<Person[]>('/people').then(setPeople).catch(fail);
@@ -153,7 +154,7 @@ function Workspace({ user, endSession }: { user: Profile; endSession: (message?:
       </div>
     </header>
     <nav aria-label="Разделы">
-      {modules.map(label =>
+      {modules.filter(label => label !== 'Сотрудники' || user.can_manage_staff).map(label =>
         <button type="button" key={label} aria-current={label === activeSection ? 'page' : undefined}
           onClick={() => open(label)}>{label}</button>)}
       {notices.length > 0 && <button className="secondary" type="button" onClick={() => open('Поручения', notices[0].task_id)}>
@@ -161,6 +162,8 @@ function Workspace({ user, endSession }: { user: Profile; endSession: (message?:
       </button>}
     </nav>
     {error && <p role="alert">{error}</p>}
+    {activeSection === 'Сотрудники' && user.can_manage_staff &&
+      <Staff request={request} fail={fail} clearError={() => setError('')} />}
     {activeSection === 'Профиль' && <section className="profile" aria-labelledby="profile-title">
       <h2 id="profile-title">Профиль</h2>
       <dl className="profile-details panel">

@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Корпоративная платформа",
-    "version": "0.3.0"
+    "version": "0.4.0"
   },
   "servers": [
     {
@@ -1350,6 +1350,185 @@
         }
       }
     },
+    "/api/v1/admin/employees": {
+      "get": {
+        "summary": "Список сотрудников для техадмина",
+        "responses": {
+          "200": {
+            "description": "Список сотрудников",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/StaffEmployee"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Требуется активная сессия"
+          },
+          "403": {
+            "description": "Требуется роль техадмина"
+          }
+        }
+      },
+      "post": {
+        "summary": "Добавить сотрудника и запланировать Zulip",
+        "parameters": [
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StaffCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Состояние сотрудника",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StaffEmployee"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Недопустимые поля запроса"
+          },
+          "401": {
+            "description": "Требуется активная сессия"
+          },
+          "403": {
+            "description": "Требуется роль техадмина"
+          },
+          "404": {
+            "description": "Подразделение или сотрудник не найдены"
+          },
+          "409": {
+            "description": "Почта уже занята"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/employees/{id}/update": {
+      "post": {
+        "summary": "Изменить имя, подразделение и должностное назначение",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StaffAssignment"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Состояние сотрудника",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StaffEmployee"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Недопустимые поля запроса"
+          },
+          "401": {
+            "description": "Требуется активная сессия"
+          },
+          "403": {
+            "description": "Требуется роль техадмина"
+          },
+          "404": {
+            "description": "Подразделение или сотрудник не найдены"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/employees/{id}/retry-chat": {
+      "post": {
+        "summary": "Повторить подготовку или отзыв персонального доступа к Zulip",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Состояние сотрудника",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StaffEmployee"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Требуется активная сессия"
+          },
+          "403": {
+            "description": "Требуется роль техадмина"
+          },
+          "404": {
+            "description": "Сотрудник не найден"
+          }
+        }
+      }
+    },
     "/api/v1/users/{id}/deactivate": {
       "post": {
         "summary": "Отозвать сессию и поставить отключение Zulip в очередь",
@@ -1575,6 +1754,134 @@
         ],
         "additionalProperties": false
       },
+      "StaffEmployee": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "display_name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "email": {
+            "type": "string",
+            "format": "email"
+          },
+          "department_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "role": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "employee",
+              "head",
+              null
+            ]
+          },
+          "active": {
+            "type": "boolean"
+          },
+          "chat_status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "prepare_failed",
+              "ready",
+              "revoking",
+              "revoke_failed",
+              "revoked",
+              "not_connected"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "display_name",
+          "email",
+          "department_id",
+          "role",
+          "active",
+          "chat_status"
+        ],
+        "additionalProperties": false
+      },
+      "StaffAssignment": {
+        "type": "object",
+        "properties": {
+          "display_name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "department_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "employee",
+              "head"
+            ]
+          }
+        },
+        "required": [
+          "display_name",
+          "department_id",
+          "role"
+        ],
+        "additionalProperties": false
+      },
+      "StaffCreate": {
+        "type": "object",
+        "properties": {
+          "display_name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "department_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "employee",
+              "head"
+            ]
+          },
+          "email": {
+            "type": "string",
+            "format": "email",
+            "maxLength": 254
+          },
+          "password": {
+            "type": "string",
+            "format": "password",
+            "minLength": 12,
+            "maxLength": 256
+          }
+        },
+        "required": [
+          "display_name",
+          "department_id",
+          "role",
+          "email",
+          "password"
+        ],
+        "additionalProperties": false
+      },
       "DepartmentName": {
         "type": "object",
         "properties": {
@@ -1627,13 +1934,18 @@
             "type": "string",
             "format": "date-time",
             "description": "Серверный срок окончания текущей сессии"
+          },
+          "can_manage_staff": {
+            "type": "boolean",
+            "description": "Доступ к техническому разделу сотрудников"
           }
         },
         "required": [
           "id",
           "display_name",
           "email",
-          "session_expires_at"
+          "session_expires_at",
+          "can_manage_staff"
         ],
         "additionalProperties": false
       },

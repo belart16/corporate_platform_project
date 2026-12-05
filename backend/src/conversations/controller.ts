@@ -119,6 +119,12 @@ export class ConversationsController {
       if (!result.rowCount) throw new NotFoundException();
       await client.query('DELETE FROM app_session WHERE user_id = $1', [target]);
       await client.query("UPDATE zulip_identity SET revoke_pending = true WHERE user_id = $1 AND credential <> ''", [target]);
+      await client.query(
+        `INSERT INTO staff_chat_job (user_id) SELECT $1::uuid
+         WHERE EXISTS (SELECT 1 FROM zulip_identity WHERE user_id = $1 AND revoke_pending)
+            OR EXISTS (SELECT 1 FROM staff_chat_job WHERE user_id = $1)
+         ON CONFLICT (user_id) DO UPDATE SET failed = false, available_at = now()`, [target]
+      );
     });
     return { status: 'ok' };
   }

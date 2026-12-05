@@ -3,7 +3,7 @@ import {
 } from '@nestjs/common';
 import { createHash, randomBytes } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { db } from '../db.js';
+import { db, transaction } from '../db.js';
 import { fields, requestOrigin, text } from '../http.js';
 import { verifyPassword } from './crypto.js';
 
@@ -53,8 +53,8 @@ export async function requireTechnician(request: IncomingMessage): Promise<void>
   if (!(await currentUser(request)).technician) throw new ForbiddenException();
 }
 
-export function profile({ id, email, display_name, session_expires_at }: SessionUser) {
-  return { id, email, display_name, session_expires_at };
+export function profile({ id, email, display_name, session_expires_at, technician }: SessionUser) {
+  return { id, email, display_name, session_expires_at, can_manage_staff: technician };
 }
 
 function setCookie(response: ServerResponse, value: string, age: number) {
@@ -83,12 +83,17 @@ export async function login(request: IncomingMessage, response: ServerResponse, 
     throw new UnauthorizedException('Неверный адрес или пароль');
   }
   const session = randomBytes(32).toString('hex');
-  const { rows: [created] } = await db.query<Pick<SessionUser, 'session_expires_at'>>(
-    `WITH replaced_session AS (DELETE FROM app_session WHERE token_hash = $4)
-     INSERT INTO app_session (token_hash, user_id, expires_at) VALUES ($1, $2, now() + $3 * interval '1 second')
-     RETURNING expires_at AS session_expires_at`,
-    [hash(session), user.id, maxAge, hash(token(request))]
-  );
+  const created = await transaction(async client => {
+    const active = await client.query('SELECT 1 FROM app_user WHERE id = $1 AND active FOR UPDATE', [user.id]);
+    if (!active.rowCount) throw new UnauthorizedException('Неверный адрес или пароль');
+    const { rows: [row] } = await client.query<Pick<SessionUser, 'session_expires_at'>>(
+      `WITH replaced_session AS (DELETE FROM app_session WHERE token_hash = $4)
+       INSERT INTO app_session (token_hash, user_id, expires_at) VALUES ($1, $2, now() + $3 * interval '1 second')
+       RETURNING expires_at AS session_expires_at`,
+      [hash(session), user.id, maxAge, hash(token(request))]
+    );
+    return row;
+  });
   setCookie(response, session, maxAge);
   return profile({ ...user, ...created });
 }

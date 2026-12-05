@@ -38,7 +38,8 @@ async function sessionCookie(page: Page) {
 test('US-001 один вход открывает профиль, чаты, почту и поручения', async ({ page, request }) => {
   await page.goto('/');
   const profile = await signIn(page);
-  expect(profile).toEqual({ id: expect.any(String), email, display_name: 'Назначающий', session_expires_at: expect.any(String) });
+  expect(profile).toEqual({ id: expect.any(String), email, display_name: 'Назначающий',
+    session_expires_at: expect.any(String), can_manage_staff: false });
   expect(Date.parse(profile.session_expires_at)).toBeGreaterThan(Date.now());
   const session = await sessionCookie(page);
   await page.getByRole('button', { name: 'Профиль', exact: true }).click();

@@ -6,3 +6,4 @@
 
 - [ADR-006. Локальный контур E00](ADR-006-e00-local-runtime.md)
 - [ADR-007. Идентичность и доставка в срезе E00](ADR-007-e00-integration-boundary.md)
+- [ADR-008. Сотрудники и жизненный цикл доступа к Zulip](ADR-008-e01-staff-lifecycle.md)

@@ -4,7 +4,7 @@
 
 ## С чего начать
 
-[Функциональный срез E00 принят](docs/test-cases/E00-acceptance.md#результат-ручной-приёмки-04122026). В [этапе E01](docs/plans/E01-identity.md) [US-001 «Один вход»](docs/plans/E01-identity.md#us-001-результат-приёмки) принят владельцем и закрыт 05.12.2026. В работе [US-002 «Сотрудники и подразделения»](docs/plans/US-002-staff-design.md). Для локального запуска нужны PowerShell 7, Node.js 24 LTS, npm 11 и запущенный Docker Desktop с контекстом `desktop-linux`.
+[Функциональный срез E00 принят](docs/test-cases/E00-acceptance.md#результат-ручной-приёмки-04122026). В [этапе E01](docs/plans/E01-identity.md) [US-001 «Один вход»](docs/plans/E01-identity.md#us-001-результат-приёмки) принят владельцем и закрыт 05.12.2026. [US-002 «Сотрудники и подразделения» готов к ручной приёмке](docs/plans/US-002-staff-design.md#ручная-приёмка). Для локального запуска нужны PowerShell 7, Node.js 24 LTS, npm 11 и запущенный Docker Desktop с контекстом `desktop-linux`.
 
 ### Базовый запуск
 
@@ -78,6 +78,12 @@ npm.cmd run dev:check
 npm.cmd run test:real -- --output=test-results/e01-identity --grep US-001
 ```
 
+Целевая проверка управления сотрудниками запускается на полном синтетическом контуре. Сценарий сбоя на короткое время останавливает worker проекта `corp-e00`, запускает отдельную тестовую попытку и восстанавливает штатный worker.
+
+```powershell
+npm.cmd run test:real -- --output=test-results/us002-targeted --grep US-002
+```
+
 ## Структура проекта
 
 | Путь | Что здесь хранится |
@@ -92,7 +98,7 @@ npm.cmd run test:real -- --output=test-results/e01-identity --grep US-001
 | `backend/` | NestJS, миграции PostgreSQL, интеграции Zulip и Zammad, фоновый процесс в `src/worker/`. |
 | `infra/` | Сценарии PowerShell, конфигурации локальных сервисов и подготовка синтетических данных. |
 | `tests/e2e/` | Сквозные сценарии Playwright. Тесты отдельных модулей живут рядом с кодом или в тестовой папке приложения. |
-| [docs/openapi.e00.json](docs/openapi.e00.json) | Контракт среза E00, общего входа и справочника подразделений. |
+| [docs/openapi.e00.json](docs/openapi.e00.json) | Контракт среза E00, общего входа, подразделений и управления сотрудниками. |
 | [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) | Реестр фактически подключённых компонентов и заимствований. |
 
 При расхождениях в требованиях к MVP действует спецификация. По итогам эксперимента план ссылается на доказательство в журнале, а утверждённые изменения архитектуры фиксируются в ADR.
