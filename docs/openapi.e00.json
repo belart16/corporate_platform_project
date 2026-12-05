@@ -1,8 +1,8 @@
 {
   "openapi": "3.1.0",
   "info": {
-    "title": "Корпоративная платформа · E00 и US-001",
-    "version": "0.2.0"
+    "title": "Корпоративная платформа",
+    "version": "0.3.0"
   },
   "servers": [
     {
@@ -1278,6 +1278,78 @@
         }
       }
     },
+    "/api/v1/admin/departments": {
+      "get": {
+        "summary": "Справочник подразделений для техадмина",
+        "responses": {
+          "200": {
+            "description": "Список подразделений",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": { "$ref": "#/components/schemas/Department" }
+                }
+              }
+            }
+          },
+          "401": { "description": "Требуется активная сессия" },
+          "403": { "description": "Требуется роль техадмина" }
+        }
+      },
+      "post": {
+        "summary": "Добавить подразделение",
+        "parameters": [
+          { "name": "Origin", "in": "header", "required": true, "schema": { "type": "string" } }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": { "schema": { "$ref": "#/components/schemas/DepartmentName" } }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Подразделение создано",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/Department" } }
+            }
+          },
+          "400": { "description": "Недопустимое название или поля запроса" },
+          "401": { "description": "Требуется активная сессия" },
+          "403": { "description": "Требуется роль техадмина и Origin платформы" },
+          "409": { "description": "Название занято без учёта регистра" }
+        }
+      }
+    },
+    "/api/v1/admin/departments/{id}/rename": {
+      "post": {
+        "summary": "Переименовать подразделение",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } },
+          { "name": "Origin", "in": "header", "required": true, "schema": { "type": "string" } }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": { "schema": { "$ref": "#/components/schemas/DepartmentName" } }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Подразделение переименовано",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/Department" } }
+            }
+          },
+          "400": { "description": "Недопустимый идентификатор, название или поля запроса" },
+          "401": { "description": "Требуется активная сессия" },
+          "403": { "description": "Требуется роль техадмина и Origin платформы" },
+          "404": { "description": "Подразделение не найдено" },
+          "409": { "description": "Название занято без учёта регистра" }
+        }
+      }
+    },
     "/api/v1/users/{id}/deactivate": {
       "post": {
         "summary": "Отозвать сессию и поставить отключение Zulip в очередь",
@@ -1501,6 +1573,23 @@
           "statusCode",
           "message"
         ],
+        "additionalProperties": false
+      },
+      "DepartmentName": {
+        "type": "object",
+        "properties": {
+          "name": { "type": "string", "minLength": 1, "maxLength": 100 }
+        },
+        "required": ["name"],
+        "additionalProperties": false
+      },
+      "Department": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string", "format": "uuid" },
+          "name": { "type": "string", "minLength": 1, "maxLength": 100 }
+        },
+        "required": ["id", "name"],
         "additionalProperties": false
       },
       "Person": {

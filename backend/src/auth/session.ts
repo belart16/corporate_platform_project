@@ -49,6 +49,10 @@ export async function currentUser(request: IncomingMessage): Promise<SessionUser
   return rows[0];
 }
 
+export async function requireTechnician(request: IncomingMessage): Promise<void> {
+  if (!(await currentUser(request)).technician) throw new ForbiddenException();
+}
+
 export function profile({ id, email, display_name, session_expires_at }: SessionUser) {
   return { id, email, display_name, session_expires_at };
 }

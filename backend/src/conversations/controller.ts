@@ -1,8 +1,8 @@
 import {
-  Body, Controller, ForbiddenException, Get, NotFoundException, Param, Post, Query, Req, Res
+  Body, Controller, Get, NotFoundException, Param, Post, Query, Req, Res
 } from '@nestjs/common';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { currentUser } from '../auth/session.js';
+import { currentUser, requireTechnician } from '../auth/session.js';
 import { db, transaction } from '../db.js';
 import { download, fields, numberId, text, uuid } from '../http.js';
 import { fileFor, history, individual, messageView, queue, visibleMessage, zulip, type Message } from '../integrations/zulip/client.js';
@@ -112,8 +112,7 @@ export class ConversationsController {
 
   @Post('users/:id/deactivate')
   async deactivate(@Req() request: IncomingMessage, @Param('id') id: string) {
-    const actor = await currentUser(request);
-    if (!actor.technician) throw new ForbiddenException();
+    await requireTechnician(request);
     const target = uuid(id);
     await transaction(async client => {
       const result = await client.query('UPDATE app_user SET active = false WHERE id = $1 AND NOT technician', [target]);

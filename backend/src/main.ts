@@ -10,8 +10,12 @@ import { AuthController } from './auth/controller.js';
 import { ConversationsController } from './conversations/controller.js';
 import { MailController, MailWebhookController } from './mail/controller.js';
 import { TasksController } from './tasks/controller.js';
+import { DepartmentsController } from './staff/departments.js';
 
-@Module({ controllers: [HealthController, AuthController, ConversationsController, MailController, MailWebhookController, TasksController] })
+@Module({
+  controllers: [HealthController, AuthController, ConversationsController, MailController, MailWebhookController,
+    TasksController, DepartmentsController]
+})
 class AppModule {}
 
 await migrate();

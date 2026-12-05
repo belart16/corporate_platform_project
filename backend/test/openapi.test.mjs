@@ -7,20 +7,25 @@ import { ConversationsController } from '../dist/conversations/controller.js';
 import { HealthController } from '../dist/health.js';
 import { MailController, MailWebhookController } from '../dist/mail/controller.js';
 import { TasksController } from '../dist/tasks/controller.js';
+import { DepartmentsController } from '../dist/staff/departments.js';
 
-test('OpenAPI records every NestJS route of the E00 slice', () => {
+test('OpenAPI records every platform NestJS route', () => {
   const document = JSON.parse(readFileSync(new URL('../../docs/openapi.e00.json', import.meta.url), 'utf8'));
   const methods = ['get', 'post'];
   const declared = Object.entries(document.paths).flatMap(([path, operations]) =>
     Object.keys(operations).map(method => `${method} ${path}`));
-  const actual = [AuthController, ConversationsController, HealthController, MailController, MailWebhookController, TasksController]
+  const actual = [AuthController, ConversationsController, HealthController, MailController, MailWebhookController,
+    TasksController, DepartmentsController]
     .flatMap(controller => {
       const base = Reflect.getMetadata('path', controller);
       return Object.getOwnPropertyNames(controller.prototype).flatMap(name => {
         const handler = controller.prototype[name];
         const method = Reflect.getMetadata('method', handler);
         const path = Reflect.getMetadata('path', handler);
-        return typeof method === 'number' ? [`${methods[method]} /${base}/${path.replace(/:([a-z]+)/g, '{$1}')}`] : [];
+        return typeof method === 'number'
+          ? [`${methods[method]} /${[base, path].filter(segment => segment && segment !== '/')
+            .join('/').replace(/:([a-z]+)/g, '{$1}')}`]
+          : [];
       });
     });
   assert.deepEqual(declared.sort(), actual.sort());
