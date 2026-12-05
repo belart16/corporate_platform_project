@@ -1864,7 +1864,8 @@
           "email": {
             "type": "string",
             "format": "email",
-            "maxLength": 254
+            "maxLength": 254,
+            "description": "Синтетический адрес example.test. До 64 символов до @, точки разделяют непустые части."
           },
           "password": {
             "type": "string",

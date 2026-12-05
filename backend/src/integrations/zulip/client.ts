@@ -1,7 +1,7 @@
 import { BadRequestException, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { createHmac } from 'node:crypto';
 import { unseal, seal } from '../../auth/crypto.js';
-import { db } from '../../db.js';
+import { db, transaction } from '../../db.js';
 import { fetchUpstream } from '../../http.js';
 
 type Credential = { email: string; key: string };
@@ -72,11 +72,22 @@ export async function provision(userId: string, email: string, name: string, pas
   const own = await zulip<UpstreamUser>('users/me', identity);
   if (!matchesEmail(own, email) || !own.is_active ||
       (created !== undefined && own.user_id !== created)) throw new Error('Личность Zulip не совпала');
-  await db.query(
-    `INSERT INTO zulip_identity (user_id, external_id, email, credential, revoke_pending)
-     SELECT id, $2, $3, $4, NOT active FROM app_user WHERE id = $1
-     ON CONFLICT (user_id) DO NOTHING`, [userId, own.user_id, identity.email, seal(identity.key, userId)]
-  );
+  const credential = seal(identity.key, userId);
+  await transaction(async client => {
+    // Share the account lock with deactivation so a late link cannot miss revocation.
+    const { rows: [account] } = await client.query<{ active: boolean }>(
+      'SELECT active FROM app_user WHERE id = $1 FOR UPDATE', [userId]
+    );
+    if (!account) throw new Error('Пользователь платформы не найден');
+    await client.query(
+      `INSERT INTO zulip_identity (user_id, external_id, email, credential, revoke_pending)
+       VALUES ($1, $2, $3, $4, $5) ON CONFLICT (user_id) DO NOTHING`,
+      [userId, own.user_id, identity.email, credential, !account.active]
+    );
+    if (!account.active) {
+      await client.query('INSERT INTO staff_chat_job (user_id) VALUES ($1) ON CONFLICT DO NOTHING', [userId]);
+    }
+  });
   return own.user_id;
 }
 

@@ -42,8 +42,9 @@ export class EmployeesController {
     const data = fields(body, [...employeeFields, 'email', 'password']);
     const [name, department, role] = assignment(data);
     const email = text(data.email, 254).trim().toLowerCase();
-    if (!/^[a-z0-9][a-z0-9._+-]*@example\.test$/.test(email)) {
-      throw new BadRequestException('Укажите тестовую почту example.test');
+    const localLength = email.indexOf('@');
+    if (localLength > 64 || !/^[a-z0-9][a-z0-9_+-]*(\.[a-z0-9_+-]+)*@example\.test$/.test(email)) {
+      throw new BadRequestException('Укажите корректный тестовый адрес example.test');
     }
     const password = text(data.password, 256);
     if (password.length < 12) throw new BadRequestException('Начальный пароль должен содержать не менее 12 символов');

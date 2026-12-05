@@ -198,10 +198,65 @@ test('US-002 создаёт сотрудника, восстанавливает
     expect(docker('exec', '-T', 'worker', 'node', '--input-type=module', '-e',
       "import { provisioner, zulip } from './backend/dist/integrations/zulip/client.js'; const { members } = await zulip('users', provisioner()); console.log(members.find(member => (member.delivery_email || member.email) === process.argv[1])?.is_active);",
       interruptedEmail)).toBe('false');
+
+    id = randomUUID();
+    const lateEmail = `late-${suffix}@example.test`;
+    docker('exec', '-T', 'worker', 'node', '--input-type=module', '-e', `
+      import { db } from './backend/dist/db.js';
+      import { hashPassword } from './backend/dist/auth/crypto.js';
+      import { randomUUID } from 'node:crypto';
+      const [id, email] = process.argv.slice(1);
+      await db.query('INSERT INTO app_user (id, email, password_hash, display_name) VALUES ($1, $2, $3, $4)',
+        [id, email, await hashPassword(randomUUID()), 'Тестовая запись E00']);
+      await db.end();
+    `, id, lateEmail);
+    expect((await admin.post(`/api/v1/users/${id}/deactivate`)).status()).toBe(201);
+    docker('exec', '-T', 'worker', 'node', '--input-type=module', '-e', `
+      import { provision, provisioner, zulipUserPassword } from './backend/dist/integrations/zulip/client.js';
+      import { db } from './backend/dist/db.js';
+      const [id, email] = process.argv.slice(1);
+      await provision(id, email, 'Тестовая запись E00', zulipUserPassword(email), provisioner());
+      await db.end();
+    `, id, lateEmail);
+    await expect.poll(() => docker('exec', '-T', 'worker', 'node', '--input-type=module', '-e',
+      "import { provisioner, zulip } from './backend/dist/integrations/zulip/client.js'; const { user } = await zulip('users/' + process.argv[1], provisioner()); console.log(user.is_active);",
+      lateEmail), { timeout: 15_000 }).toBe('false');
   } finally {
     if (stopped) docker('start', 'worker');
     if (id) await admin.post(`/api/v1/users/${id}/deactivate`);
     await Promise.all([admin.dispose(), staff.dispose()]);
+  }
+});
+
+test('US-002 отклоняет некорректный адрес до создания сотрудника', async ({ request, baseURL }) => {
+  const { origin, hostname } = new URL(baseURL!);
+  test.skip(!['localhost', '127.0.0.1'].includes(hostname), 'Проверка использует синтетические записи локального стенда.');
+  const env = parseEnv(readFileSync('.env.integration', 'utf8'));
+  const headers = { Origin: origin };
+  expect((await request.post('/api/v1/auth/login', {
+    headers, data: { email: 'technician@example.test', password: env.E00_PERSON_TECH_PASSWORD }
+  })).status()).toBe(201);
+  const suffix = randomUUID().slice(0, 10);
+  const unit = await request.post(departments, { headers, data: { name: `Проверка адреса ${suffix}` } });
+  expect(unit.status()).toBe(201);
+  const record = {
+    display_name: 'Тестовая проверка адреса', department_id: (await unit.json()).id,
+    role: 'employee', password: 'Aa9' + randomUUID()
+  };
+  try {
+    for (const local of [`test..${suffix}`, `test-${suffix}.`, 'a'.repeat(65 - suffix.length) + suffix]) {
+      const email = local + '@example.test';
+      const response = await request.post(employees, { headers, data: { ...record, email } });
+      if (response.status() === 201) {
+        await request.post(`/api/v1/users/${(await response.json()).id}/deactivate`, { headers });
+      }
+      expect(response.status(), 'Некорректный адрес должен отклоняться до записи').toBe(400);
+      const list = await request.get(employees);
+      expect(list.status()).toBe(200);
+      expect(await list.json()).not.toContainEqual(expect.objectContaining({ email }));
+    }
+  } finally {
+    await request.post('/api/v1/auth/logout', { headers });
   }
 });
 
