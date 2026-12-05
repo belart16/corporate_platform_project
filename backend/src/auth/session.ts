@@ -80,9 +80,10 @@ export async function login(request: IncomingMessage, response: ServerResponse, 
   }
   const session = randomBytes(32).toString('hex');
   const { rows: [created] } = await db.query<Pick<SessionUser, 'session_expires_at'>>(
-    `INSERT INTO app_session (token_hash, user_id, expires_at) VALUES ($1, $2, now() + $3 * interval '1 second')
+    `WITH replaced_session AS (DELETE FROM app_session WHERE token_hash = $4)
+     INSERT INTO app_session (token_hash, user_id, expires_at) VALUES ($1, $2, now() + $3 * interval '1 second')
      RETURNING expires_at AS session_expires_at`,
-    [hash(session), user.id, maxAge]
+    [hash(session), user.id, maxAge, hash(token(request))]
   );
   setCookie(response, session, maxAge);
   return profile({ ...user, ...created });

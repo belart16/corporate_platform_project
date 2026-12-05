@@ -13,9 +13,10 @@ test.beforeEach(({ baseURL }) => {
     'Синтетические учётные записи используются на локальном стенде.');
 });
 
-async function signIn(page: Page) {
-  const { E00_PERSON_A_PASSWORD: password } = parseEnv(readFileSync('.env.integration', 'utf8'));
-  await page.getByLabel('Тестовая почта').fill(email);
+async function signIn(page: Page, person: 'A' | 'B' = 'A') {
+  const credentials = parseEnv(readFileSync('.env.integration', 'utf8'));
+  await page.getByLabel('Тестовая почта').fill(`person-${person.toLowerCase()}@example.test`);
+  const password = credentials[`E00_PERSON_${person}_PASSWORD`];
   await page.getByLabel('Пароль').fill(password);
   const login = page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/auth/login');
   await page.getByRole('button', { name: 'Войти', exact: true }).click();
@@ -117,4 +118,61 @@ test('US-001 истечение серверной сессии возвраща
   await expect(page.getByRole('region', { name: 'Профиль' }).getByText(email, { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Выйти', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Войти', exact: true })).toBeVisible();
+});
+
+test('US-001 открытые вкладки синхронизируют вход и выход', async ({ context, page }) => {
+  const peer = await context.newPage();
+  await Promise.all([page.goto('/'), peer.goto('/')]);
+  const peerLogin = peer.getByRole('button', { name: 'Войти', exact: true });
+  const peerProfile = peer.getByRole('button', { name: 'Профиль', exact: true });
+  await expect(peerLogin).toBeVisible();
+
+  await signIn(page);
+  await expect(peerProfile).toBeVisible();
+  await peerProfile.click();
+  await expect(peer.getByRole('region', { name: 'Профиль' }).getByText(email, { exact: true })).toBeVisible();
+
+  await page.getByRole('button', { name: 'Выйти', exact: true }).click();
+  await expect(peerLogin).toBeVisible();
+  await expect(peer.getByRole('navigation')).toHaveCount(0);
+  await expect(peer.getByText(email, { exact: true })).toHaveCount(0);
+
+  await signIn(peer, 'B');
+  await page.getByRole('button', { name: 'Профиль', exact: true }).click();
+  await expect(page.getByRole('region', { name: 'Профиль' })
+    .getByText('person-b@example.test', { exact: true })).toBeVisible();
+  await expect(page.getByText(email, { exact: true })).toHaveCount(0);
+  await peer.getByRole('button', { name: 'Выйти', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Войти', exact: true })).toBeVisible();
+});
+
+test('US-001 смена учётной записи отзывает прежнюю сессию браузера', async ({ page, request }) => {
+  await page.goto('/');
+  await signIn(page);
+  const old = await sessionCookie(page);
+  const cookie = { Cookie: old.name + '=' + old.value };
+  const origin = new URL(page.url()).origin;
+  const headers = { Origin: origin };
+  const credentials = parseEnv(readFileSync('.env.integration', 'utf8'));
+  const newEmail = 'person-b@example.test';
+  try {
+    const independent = await request.post('/api/v1/auth/login', {
+      headers, data: { email, password: credentials.E00_PERSON_A_PASSWORD }
+    });
+    expect(independent.status()).toBe(201);
+    const login = await page.request.post('/api/v1/auth/login', {
+      headers, data: { email: newEmail, password: credentials.E00_PERSON_B_PASSWORD }
+    });
+    expect(login.status()).toBe(201);
+    const profile = await page.request.get('/api/v1/me');
+    expect(await profile.json()).toMatchObject({ email: newEmail });
+    expect((await request.get('/api/v1/me', { headers: cookie })).status()).toBe(401);
+    const independentProfile = await request.get('/api/v1/me');
+    expect(independentProfile.status()).toBe(200);
+    expect(await independentProfile.json()).toMatchObject({ email });
+  } finally {
+    await page.request.post('/api/v1/auth/logout', { headers });
+    await request.post('/api/v1/auth/logout', { headers });
+    await request.post('/api/v1/auth/logout', { headers: { ...cookie, Origin: origin } });
+  }
 });

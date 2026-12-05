@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import './style.css';
 
@@ -34,8 +34,15 @@ async function request<T>(path: string, method = 'GET', data?: unknown, key?: st
 function App() {
   const [session, setSession] = useState<{ user?: Profile | null; message?: string }>({});
   const [signingIn, setSigningIn] = useState(false);
+  const sessionChanges = useRef<BroadcastChannel>(null);
 
   useEffect(() => {
+    const channel = new BroadcastChannel('platform:session');
+    sessionChanges.current = channel;
+    channel.onmessage = () => {
+      setSession({});
+      location.reload();
+    };
     request<Profile>('/me').then(user => setSession({ user })).catch((error: unknown) => {
       if (error instanceof RequestError && error.status === 401) {
         setSession({ user: null });
@@ -43,6 +50,10 @@ function App() {
       }
       setSession({ user: null, message: error instanceof Error ? error.message : 'Не удалось проверить сессию' });
     });
+    return () => {
+      sessionChanges.current = null;
+      channel.close();
+    };
   }, []);
 
   async function logIn(event: FormEvent<HTMLFormElement>) {
@@ -53,6 +64,7 @@ function App() {
     try {
       const user = await request<Profile>('/auth/login', 'POST', Object.fromEntries(values));
       setSession({ user });
+      sessionChanges.current?.postMessage(null);
     } catch (error) {
       setSession({ user: null, message: error instanceof Error ? error.message : 'Не удалось войти' });
     } finally {
@@ -72,8 +84,12 @@ function App() {
     </form>
   </main>;
 
-  return <Workspace user={user} endSession={message =>
-    setSession(current => current.user === user ? { user: null, message } : current)} />;
+  function endSession(message?: string) {
+    setSession(current => current.user === user ? { user: null, message } : current);
+    if (message === undefined) sessionChanges.current?.postMessage(null);
+  }
+
+  return <Workspace user={user} endSession={endSession} />;
 }
 
 function Workspace({ user, endSession }: { user: Profile; endSession: (message?: string) => void }) {
