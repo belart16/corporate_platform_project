@@ -16,6 +16,7 @@ services:
   app:
     image: corp-e00-app:local
     build: .
+    init: true
     environment: &platform-env
       DATABASE_URL: postgres://platform:${PLATFORM_DB_PASSWORD:?npm run setup}@db/platform
       PLATFORM_KEY: ${PLATFORM_KEY:?npm run setup}
@@ -32,6 +33,7 @@ services:
       retries: 20
   worker:
     image: corp-e00-app:local
+    init: true
     command: ["node", "backend/dist/worker/main.js"]
     environment: *platform-env
     depends_on:

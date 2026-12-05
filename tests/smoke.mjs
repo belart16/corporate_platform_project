@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 
-const origin = process.env.E00_ORIGIN ?? 'http://localhost:15173';
+export const origin = process.env.E00_ORIGIN ?? 'http://localhost:15173';
 for (const path of ['/health/live', '/health/ready']) {
   const response = await fetch(origin + path, { signal: AbortSignal.timeout(5000) });
   assert.equal(response.status, 200, path);

@@ -6,6 +6,11 @@
   "engines": { "node": "^24.20.0" },
   "workspaces": ["backend", "frontend"],
   "scripts": {
+    "dev:start": "pwsh -NoProfile -File infra/dev.ps1 start",
+    "dev:stop": "pwsh -NoProfile -File infra/dev.ps1 stop",
+    "dev:status": "pwsh -NoProfile -File infra/dev.ps1 status",
+    "dev:check": "pwsh -NoProfile -File infra/dev.ps1 check",
+    "dev:logs": "pwsh -NoProfile -File infra/dev.ps1 logs",
     "setup": "node infra/setup.mjs",
     "build": "npm run build --workspaces",
     "test": "npm run test -w backend",

@@ -4,7 +4,7 @@
 
 ## С чего начать
 
-[Функциональный срез E00 принят](docs/test-cases/E00-acceptance.md#результат-ручной-приёмки-04122026). Следующий этап — [E01. Пользователи, роли и структура](docs/plans/E01-identity.md), план на согласовании. Для локального запуска E00 нужны PowerShell 7, Node.js 24 LTS, npm 11 и запущенный Docker Desktop с контекстом `desktop-linux`.
+[Функциональный срез E00 принят](docs/test-cases/E00-acceptance.md#результат-ручной-приёмки-04122026). План [E01. Пользователи, роли и структура](docs/plans/E01-identity.md) согласован 05.12.2026. Следующая продуктовая задача — US-001 «Один вход». Для локального запуска E00 нужны PowerShell 7, Node.js 24 LTS, npm 11 и запущенный Docker Desktop с контекстом `desktop-linux`.
 
 ### Базовый запуск
 
@@ -40,10 +40,34 @@ node tests/worker-resume.mjs
 
 [Шаги ручной приёмки](docs/test-cases/E00-acceptance.md) · [Фактические результаты](docs/test-cases/test-log.md)
 
-Для остановки полного контура с сохранением данных:
+### Ежедневная работа с полным контуром
+
+После первичной подготовки полного контура запускайте эти команды в корне проекта из PowerShell. В оболочке, где разрешён `npm.ps1`, можно использовать `npm` вместо `npm.cmd`.
 
 ```powershell
-docker --context desktop-linux compose -p corp-e00 --env-file .env --env-file .env.integration --env-file .env.runtime -f compose.yaml -f compose.real.yaml stop
+npm.cmd run dev:start
+npm.cmd run dev:status
+npm.cmd run dev:check
+npm.cmd run dev:logs -- app
+npm.cmd run dev:logs -- --follow app
+npm.cmd run dev:stop
+```
+
+| Команда | Действие |
+|---|---|
+| `dev:start` | Поднимает подготовленные сервисы без пересборки и пересоздания контейнеров. Использует результат успешной инициализации Zammad. |
+| `dev:status` | Показывает состояния, healthchecks и завершившийся `zammad-init`. |
+| `dev:check` | Проверяет готовность, страницу, вход и выход под синтетической учётной записью, чтение через Zulip и оба тестовых ящика Zammad. При сбое возвращает ненулевой код. Если сервис ещё запускается, повторите проверку после готовности. |
+| `dev:logs` | Показывает последние 100 строк на сервис. После `--` можно указать сервисы или `--follow`. Для выхода из просмотра нажмите Ctrl+C. |
+| `dev:stop` | Останавливает сервисы через Docker Compose с таймаутом 30 секунд на контейнер. GreenMail продолжает работать, чтобы сохранить тестовые письма в памяти. |
+
+Команды ограничены проектом `corp-e00` в контексте `desktop-linux`. Для полного контура Compose читает `.env`, затем `.env.integration` с `E00_WEBHOOK_SECRET` и затем `.env.runtime` со служебными ключами. Для первичной сборки, миграций и подготовки фикстур используйте `infra/start-e00.ps1 -Integration` по инструкции выше. Проверка `dev:check` создаёт и закрывает тестовую сессию. Проверка отправки и доставки писем выполняется отдельно, командами из раздела полного контура.
+
+Если полный контур был поднят до добавления `init: true`, один раз примените настройку передачи сигнала остановки. Compose при необходимости пересоздаст только `app` и `worker` из существующего образа.
+
+```powershell
+docker --context desktop-linux compose -p corp-e00 --env-file .env --env-file .env.integration --env-file .env.runtime -f compose.yaml -f compose.real.yaml up -d --no-deps --no-build app worker
+npm.cmd run dev:check
 ```
 
 ## Структура проекта
