@@ -65,6 +65,10 @@ a { color: #155e63; }
 .staff-facts dt { color: #52646d; }
 .staff-facts dd { margin: 0; }
 .staff-actions button.staff-block { color: #80251d; border-color: #b9817b; }
+.permission-card { display: grid; gap: .75rem; margin-top: 1rem; }
+.permission-card :is(h3, p, ul) { margin: 0; }
+.permission-card :is(select, fieldset), #permissions-title ~ label select { min-width: 0; max-width: 100%; }
+.permission-record { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: .75rem; }
 @media (max-width: 36rem) {
   .shell { padding: .85rem; }
   .profile-details > div { grid-template-columns: minmax(0, 1fr); }

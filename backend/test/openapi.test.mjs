@@ -9,6 +9,7 @@ import { MailController, MailWebhookController } from '../dist/mail/controller.j
 import { TasksController } from '../dist/tasks/controller.js';
 import { DepartmentsController } from '../dist/staff/departments.js';
 import { EmployeesController } from '../dist/staff/employees.js';
+import { PermissionsController } from '../dist/staff/permissions.js';
 
 test('OpenAPI records every platform NestJS route', () => {
   const document = JSON.parse(readFileSync(new URL('../../docs/openapi.e00.json', import.meta.url), 'utf8'));
@@ -16,7 +17,7 @@ test('OpenAPI records every platform NestJS route', () => {
   const declared = Object.entries(document.paths).flatMap(([path, operations]) =>
     Object.keys(operations).map(method => `${method} ${path}`));
   const actual = [AuthController, ConversationsController, HealthController, MailController, MailWebhookController,
-    TasksController, DepartmentsController, EmployeesController]
+    TasksController, DepartmentsController, EmployeesController, PermissionsController]
     .flatMap(controller => {
       const base = Reflect.getMetadata('path', controller);
       return Object.getOwnPropertyNames(controller.prototype).flatMap(name => {

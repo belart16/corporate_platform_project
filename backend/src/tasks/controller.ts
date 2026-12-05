@@ -6,7 +6,16 @@ import { db, transaction } from '../db.js';
 import { fields, numberId, text, uuid } from '../http.js';
 import { mailboxReference, readSource } from '../mail/store.js';
 
-const view = 'id, creator_id, assignee_id, source_id, instruction, due_at, result, result_at';
+const view = `id, creator_id, assignee_id, CASE WHEN assignee_id = $1 OR EXISTS (
+  SELECT 1 FROM mail_article a JOIN mailbox_access m USING (group_id) WHERE a.id = task.source_id AND m.user_id = $1 AND m.can_read
+) OR EXISTS (SELECT 1 FROM business_grant g WHERE g.source_id = task.source_id AND g.user_id = $1 AND g.revoked_at IS NULL)
+  OR EXISTS (SELECT 1 FROM task assigned WHERE assigned.source_id = task.source_id AND assigned.assignee_id = $1)
+  THEN source_id END AS source_id, instruction, due_at, result, result_at`;
+const visible = `(creator_id = $1 OR assignee_id = $1 OR EXISTS (
+  SELECT 1 FROM business_grant g JOIN app_user u ON u.id = g.user_id
+  WHERE g.user_id = $1 AND g.operation = 'department_tasks' AND g.revoked_at IS NULL
+    AND u.active AND u.staff_role = 'head' AND u.department_id = g.department_id AND g.department_id = task.department_id
+))`;
 
 @Controller('api/v1')
 export class TasksController {
@@ -14,7 +23,7 @@ export class TasksController {
   async list(@Req() request: IncomingMessage) {
     const user = await currentUser(request);
     return (await db.query(
-      `SELECT ${view} FROM task WHERE creator_id = $1 OR assignee_id = $1 ORDER BY due_at LIMIT 50`, [user.id]
+      `SELECT ${view} FROM task WHERE ${visible} ORDER BY due_at LIMIT 50`, [user.id]
     )).rows;
   }
 
@@ -22,7 +31,7 @@ export class TasksController {
   async task(@Req() request: IncomingMessage, @Param('id') id: string) {
     const user = await currentUser(request);
     const { rows: [task] } = await db.query(
-      `SELECT ${view} FROM task WHERE id = $1 AND (creator_id = $2 OR assignee_id = $2)`, [uuid(id), user.id]
+      `SELECT ${view} FROM task WHERE id = $2 AND ${visible}`, [user.id, uuid(id)]
     );
     if (!task) throw new NotFoundException();
     return task;
@@ -32,7 +41,7 @@ export class TasksController {
   async assign(@Req() request: IncomingMessage, @Body() input: unknown, @Headers('idempotency-key') key: string) {
     const user = await currentUser(request);
     const body = fields(input, ['sourceId', 'assigneeId', 'instruction', 'dueAt', 'attachmentIds']);
-    const source = await mailboxReference(user.id, uuid(body.sourceId));
+    const source = await mailboxReference(user.id, uuid(body.sourceId), 'assign');
     const { article } = await readSource(source);
     const instruction = text(body.instruction, 4000);
     const assignee = uuid(body.assigneeId);
@@ -49,10 +58,10 @@ export class TasksController {
     const fingerprint = createHash('sha256').update(JSON.stringify([source.id, assignee, instruction, due, selected])).digest('hex');
     return transaction(async client => {
       const { rows: [created] } = await client.query(
-        `INSERT INTO task (id, creator_id, assignee_id, source_id, instruction, due_at, attachment_ids, request_key, request_hash)
-         SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9 FROM app_user u
+        `INSERT INTO task (id, creator_id, assignee_id, source_id, instruction, due_at, attachment_ids, request_key, request_hash, department_id)
+         SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, u.department_id FROM app_user u
          WHERE u.id = $3 AND u.active AND NOT u.technician
-         AND EXISTS (SELECT 1 FROM mailbox_grant WHERE user_id = $2 AND group_id = $10)
+         AND EXISTS (SELECT 1 FROM mailbox_access WHERE user_id = $2 AND group_id = $10 AND can_read AND can_assign)
          ON CONFLICT (creator_id, request_key) DO NOTHING RETURNING id`,
         [randomUUID(), user.id, assignee, source.id, instruction, due, selected, requestKey, fingerprint, source.group_id]
       );

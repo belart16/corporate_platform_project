@@ -151,7 +151,7 @@ test('T-012 отзыв чтения ящика сохраняет только �
     fixture(`
       await client.query('INSERT INTO app_user (id, email, password_hash, display_name) VALUES ($1, $2, $3, $4)',
         [userId, email, await hashPassword(password), 'T-012']);
-      await client.query('INSERT INTO mailbox_grant (user_id, group_id) SELECT $1, group_id FROM mail_article WHERE id = $2',
+      await client.query("INSERT INTO business_grant (user_id, group_id, operation) SELECT $1, group_id, 'mail_read' FROM mail_article WHERE id = $2",
         [userId, sourceId]);
       await client.query(
         'INSERT INTO task (id, creator_id, assignee_id, source_id, instruction, due_at, attachment_ids, request_key, request_hash) ' +
@@ -168,7 +168,7 @@ test('T-012 отзыв чтения ящика сохраняет только �
       headers: { 'Idempotency-Key': randomUUID() }, data: { sourceId: source.id, body: 'Синтетический ответ', confirmed: true }
     })).status()).toBe(404);
 
-    fixture("await client.query('DELETE FROM mailbox_grant WHERE user_id = $1', [userId]);");
+    fixture("await client.query('DELETE FROM business_grant WHERE user_id = $1', [userId]);");
 
     const revoked = await employee.get(mailboxUrl);
     expect(revoked.status()).toBe(200);
@@ -183,7 +183,7 @@ test('T-012 отзыв чтения ящика сохраняет только �
     try {
       fixture(`
         await client.query('DELETE FROM app_session WHERE user_id = $1', [userId]);
-        await client.query('DELETE FROM mailbox_grant WHERE user_id = $1', [userId]);
+        await client.query('DELETE FROM business_grant WHERE user_id = $1', [userId]);
         await client.query('DELETE FROM task WHERE id = $1 AND assignee_id = $2', [taskId, userId]);
         await client.query('DELETE FROM app_user WHERE id = $1 AND email = $2', [userId, email]);
       `);

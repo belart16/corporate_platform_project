@@ -1711,6 +1711,97 @@
           }
         }
       }
+    },
+    "/api/v1/permissions": {
+      "get": {
+        "summary": "Сотрудники, ресурсы и назначения в разрешённой области",
+        "responses": {
+          "200": {
+            "description": "Каталог управления правами",
+            "content": {"application/json":{"schema":{"$ref": "#/components/schemas/PermissionCatalog"}}}
+          },
+          "401": {"description": "Требуется активная сессия"},
+          "403": {"description": "Действие вне полномочий"}
+        }
+      }
+    },
+    "/api/v1/permissions/grants": {
+      "post": {
+        "summary": "Выдать бизнес-право в разрешённой области",
+        "parameters": [{"name": "Origin", "in": "header", "required":true,"schema":{"type": "string"}}],
+        "requestBody": {
+          "required": true,
+          "content": {"application/json":{"schema":{"$ref": "#/components/schemas/BusinessGrantInput"}}}
+        },
+        "responses": {
+          "201": {
+            "description": "Идентификатор назначения",
+            "content": {"application/json":{"schema":{"$ref": "#/components/schemas/PermissionId"}}}
+          },
+          "400": {"description": "Неверные поля или несовместимый ресурс"},
+          "401": {"description": "Требуется активная сессия"},
+          "403": {"description": "Действие вне полномочий"},
+          "404": {"description": "Объект недоступен"}
+        }
+      }
+    },
+    "/api/v1/permissions/grants/{id}/revoke": {
+      "post": {
+        "summary": "Отозвать бизнес-право",
+        "parameters": [
+          {"name": "id", "in": "path", "required":true,"schema":{"type": "string", "format": "uuid"}},
+          {"name": "Origin", "in": "header", "required":true,"schema":{"type": "string"}}
+        ],
+        "responses": {
+          "201": {
+            "description": "Идентификатор назначения",
+            "content": {"application/json":{"schema":{"$ref": "#/components/schemas/PermissionId"}}}
+          },
+          "400": {"description": "Неверные поля или несовместимый ресурс"},
+          "401": {"description": "Требуется активная сессия"},
+          "403": {"description": "Действие вне полномочий"},
+          "404": {"description": "Объект недоступен"}
+        }
+      }
+    },
+    "/api/v1/permissions/delegations": {
+      "post": {
+        "summary": "Директор делегирует выдачу и отзыв одной операции в указанной области",
+        "parameters": [{"name": "Origin", "in": "header", "required":true,"schema":{"type": "string"}}],
+        "requestBody": {
+          "required": true,
+          "content": {"application/json":{"schema":{"$ref": "#/components/schemas/DelegationInput"}}}
+        },
+        "responses": {
+          "201": {
+            "description": "Идентификатор назначения",
+            "content": {"application/json":{"schema":{"$ref": "#/components/schemas/PermissionId"}}}
+          },
+          "400": {"description": "Неверные поля или несовместимый ресурс"},
+          "401": {"description": "Требуется активная сессия"},
+          "403": {"description": "Действие вне полномочий"},
+          "404": {"description": "Объект недоступен"}
+        }
+      }
+    },
+    "/api/v1/permissions/delegations/{id}/revoke": {
+      "post": {
+        "summary": "Директор отзывает делегированное полномочие",
+        "parameters": [
+          {"name": "id", "in": "path", "required":true,"schema":{"type": "string", "format": "uuid"}},
+          {"name": "Origin", "in": "header", "required":true,"schema":{"type": "string"}}
+        ],
+        "responses": {
+          "201": {
+            "description": "Идентификатор назначения",
+            "content": {"application/json":{"schema":{"$ref": "#/components/schemas/PermissionId"}}}
+          },
+          "400": {"description": "Неверные поля или несовместимый ресурс"},
+          "401": {"description": "Требуется активная сессия"},
+          "403": {"description": "Действие вне полномочий"},
+          "404": {"description": "Объект недоступен"}
+        }
+      }
     }
   },
   "components": {
@@ -1917,6 +2008,183 @@
         ],
         "additionalProperties": false
       },
+      "PermissionId": {
+        "type": "object",
+        "properties": {"id":{"type": "string", "format": "uuid"}},
+        "required": ["id"],
+        "additionalProperties": false
+      },
+      "BusinessGrantInput": {
+        "type": "object",
+        "properties": {
+          "userId": {"type": "string", "format": "uuid"},
+          "operation": {
+            "type": "string",
+            "enum": ["mail_read", "mail_reply", "mail_assign", "department_tasks", "mail_material"]
+          },
+          "groupId": {"type": "string", "pattern": "^[0-9]+$"},
+          "departmentId": {"type": "string", "format": "uuid"},
+          "sourceId": {"type": "string", "format": "uuid"},
+          "attachmentIds": {"type": "array", "items":{"type": "integer", "minimum":1},"maxItems":20}
+        },
+        "required": ["userId", "operation"],
+        "additionalProperties": false,
+        "description": "department_tasks требует departmentId. Операции ящика требуют groupId. Для mail_material также нужны sourceId и attachmentIds."
+      },
+      "DelegationInput": {
+        "type": "object",
+        "properties": {
+          "userId": {"type": "string", "format": "uuid"},
+          "operation": {
+            "type": "string",
+            "enum": ["mail_read", "mail_reply", "mail_assign", "department_tasks", "mail_material"]
+          },
+          "departmentId": {"type": "string", "format": "uuid"},
+          "groupId": {"type": "string", "pattern": "^[0-9]+$"}
+        },
+        "required": ["userId", "operation", "departmentId"],
+        "additionalProperties": false,
+        "description": "Для делегирования почтовой операции требуется groupId."
+      },
+      "PermissionScope": {
+        "type": "object",
+        "properties": {
+          "operation": {
+            "type": "string",
+            "enum": ["mail_read", "mail_reply", "mail_assign", "department_tasks", "mail_material"]
+          },
+          "department_id": {"type": "string", "format": "uuid"},
+          "group_id": {"type":["string", "null"],"pattern": "^[0-9]+$"}
+        },
+        "required": ["operation", "department_id", "group_id"],
+        "additionalProperties": false
+      },
+      "BusinessGrant": {
+        "type": "object",
+        "properties": {
+          "id": {"type": "string", "format": "uuid"},
+          "user_id": {"type": "string", "format": "uuid"},
+          "operation": {
+            "type": "string",
+            "enum": ["mail_read", "mail_reply", "mail_assign", "department_tasks", "mail_material"]
+          },
+          "recipient_name": {"type": "string"},
+          "group_id": {"type":["string", "null"],"pattern": "^[0-9]+$"},
+          "department_id": {"type":["string", "null"],"format": "uuid"},
+          "mailbox": {"type":["string", "null"]},
+          "department": {"type":["string", "null"]},
+          "granted_by": {"type":["string", "null"],"format": "uuid"},
+          "revoked_by": {"type":["string", "null"],"format": "uuid"},
+          "granted_at": {"type": "string", "format": "date-time"},
+          "revoked_at": {"type":["string", "null"],"format": "date-time"},
+          "source_id": {"type":["string", "null"],"format": "uuid"},
+          "attachment_ids": {"type": "array", "items":{"type": "string", "pattern": "^[0-9]+$"}},
+          "issuer_name": {"type":["string", "null"]},
+          "applicable": {"type": "boolean"}
+        },
+        "required": [
+          "id",
+          "user_id",
+          "operation",
+          "recipient_name",
+          "group_id",
+          "department_id",
+          "mailbox",
+          "department",
+          "granted_by",
+          "revoked_by",
+          "granted_at",
+          "revoked_at",
+          "source_id",
+          "attachment_ids",
+          "issuer_name",
+          "applicable"
+        ],
+        "additionalProperties": false
+      },
+      "PermissionDelegation": {
+        "type": "object",
+        "properties": {
+          "id": {"type": "string", "format": "uuid"},
+          "user_id": {"type": "string", "format": "uuid"},
+          "operation": {
+            "type": "string",
+            "enum": ["mail_read", "mail_reply", "mail_assign", "department_tasks", "mail_material"]
+          },
+          "recipient_name": {"type": "string"},
+          "group_id": {"type":["string", "null"],"pattern": "^[0-9]+$"},
+          "department_id": {"type":["string", "null"],"format": "uuid"},
+          "mailbox": {"type":["string", "null"]},
+          "department": {"type":["string", "null"]},
+          "granted_by": {"type":["string", "null"],"format": "uuid"},
+          "revoked_by": {"type":["string", "null"],"format": "uuid"},
+          "granted_at": {"type": "string", "format": "date-time"},
+          "revoked_at": {"type":["string", "null"],"format": "date-time"}
+        },
+        "required": [
+          "id",
+          "user_id",
+          "operation",
+          "recipient_name",
+          "group_id",
+          "department_id",
+          "mailbox",
+          "department",
+          "granted_by",
+          "revoked_by",
+          "granted_at",
+          "revoked_at"
+        ],
+        "additionalProperties": false
+      },
+      "PermissionCatalog": {
+        "type": "object",
+        "properties": {
+          "director": {"type": "boolean"},
+          "scopes": {"type": "array", "items":{"$ref": "#/components/schemas/PermissionScope"}},
+          "people": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {"type": "string", "format": "uuid"},
+                "display_name": {"type": "string"},
+                "email": {"type": "string", "format": "email"},
+                "department_id": {"type":["string", "null"],"format": "uuid"},
+                "staff_role": {"type":["string", "null"]},
+                "active": {"type": "boolean"}
+              },
+              "required": ["id", "display_name", "email", "department_id", "staff_role", "active"],
+              "additionalProperties": false
+            }
+          },
+          "departments": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {"id":{"type": "string", "format": "uuid"},"name":{"type": "string"}},
+              "required": ["id", "name"],
+              "additionalProperties": false
+            }
+          },
+          "mailboxes": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "group_id": {"type": "string", "pattern": "^[0-9]+$"},
+                "address": {"type": "string", "format": "email"}
+              },
+              "required": ["group_id", "address"],
+              "additionalProperties": false
+            }
+          },
+          "grants": {"type": "array", "items":{"$ref": "#/components/schemas/BusinessGrant"}},
+          "delegations": {"type": "array", "items":{"$ref": "#/components/schemas/PermissionDelegation"}}
+        },
+        "required": ["director", "scopes", "people", "departments", "mailboxes", "grants", "delegations"],
+        "additionalProperties": false
+      },
       "Profile": {
         "type": "object",
         "properties": {
@@ -1939,14 +2207,16 @@
           "can_manage_staff": {
             "type": "boolean",
             "description": "Доступ к техническому разделу сотрудников"
-          }
+          },
+          "can_manage_permissions": {"type": "boolean", "description": "Есть действующее полномочие управления бизнес-правами"}
         },
         "required": [
           "id",
           "display_name",
           "email",
           "session_expires_at",
-          "can_manage_staff"
+          "can_manage_staff",
+          "can_manage_permissions"
         ],
         "additionalProperties": false
       },
@@ -2223,8 +2493,9 @@
             "format": "uuid"
           },
           "source_id": {
-            "type": "string",
-            "format": "uuid"
+            "type": ["string", "null"],
+            "format": "uuid",
+            "description": "Исходное письмо при действующем доступе"
           },
           "instruction": {
             "type": "string"

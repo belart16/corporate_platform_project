@@ -18,18 +18,22 @@ export class MailController {
     const user = await currentUser(request);
     const { rows } = await db.query<Reference>(
       `SELECT a.*, m.address FROM mail_article a JOIN mailbox m USING (group_id)
-       JOIN mailbox_grant g USING (group_id) WHERE g.user_id = $1 ORDER BY a.article_id DESC LIMIT 25`, [user.id]
+       JOIN mailbox_access g USING (group_id) WHERE g.user_id = $1 AND g.can_read ORDER BY a.article_id DESC LIMIT 25`, [user.id]
     );
     const result = [];
     for (const ref of rows) {
       try {
         const { ticket, article } = await readSource(ref);
-        result.push({ id: ref.id, mailbox: ref.address, subject: article.subject || ticket.title });
+        result.push({ id: ref.id, mailbox: ref.address, subject: article.subject || ticket.title, group: ref.group_id });
       } catch (error) {
         if (!(error instanceof NotFoundException)) throw error;
       }
     }
-    return result;
+    await currentUser(request);
+    const { rows: groups } = await db.query<{ group_id: string }>(
+      'SELECT group_id FROM mailbox_access WHERE user_id = $1 AND can_read', [user.id]);
+    const readable = new Set(groups.map(row => row.group_id));
+    return result.filter(entry => readable.has(entry.group)).map(({ id, mailbox, subject }) => ({ id, mailbox, subject }));
   }
 
   @Get('mail/articles/:id')
@@ -37,15 +41,11 @@ export class MailController {
     const user = await currentUser(request);
     const ref = await materialReference(user.id, uuid(id));
     const { article, ticket } = await readSource(ref);
-    const { rows: [access] } = await db.query<{ full: boolean; reply: boolean; allowed: string[] }>(
-      `SELECT EXISTS (SELECT 1 FROM mailbox_grant WHERE user_id = $1 AND group_id = $2) AS full,
-       EXISTS (SELECT 1 FROM mailbox_grant WHERE user_id = $1 AND group_id = $2 AND can_reply) AS reply,
-       ARRAY(SELECT DISTINCT unnest(attachment_ids) FROM task WHERE assignee_id = $1 AND source_id = $3) AS allowed`,
-      [user.id, ref.group_id, ref.id]
-    );
-    const files = article.attachments.filter(file => access.full || access.allowed.includes(String(file.id)));
+    await currentUser(request);
+    const access = await materialReference(user.id, ref.id);
+    const files = article.attachments.filter(file => access.can_read || access.allowed.includes(String(file.id)));
     return { id: ref.id, mailbox: ref.address, subject: article.subject || ticket.title, body: article.body,
-      canAssign: access.full, canReply: access.reply,
+      canAssign: access.can_read && access.can_assign, canReply: access.can_read && access.can_reply,
       files: files.map(({ id, filename }) => ({ id, filename })) };
   }
 
@@ -70,7 +70,7 @@ export class MailController {
     const body = fields(input, ['sourceId', 'body', 'confirmed']);
     if (body.confirmed !== true) throw new BadRequestException('Подтвердите отправку ответа');
     const content = text(body.body, 4000);
-    const ref = await mailboxReference(user.id, uuid(body.sourceId), true);
+    const ref = await mailboxReference(user.id, uuid(body.sourceId), 'reply');
     const { ticket, article } = await readSource(ref);
     if (!/^(?:[^<>\r\n]+<)?sender@example\.test>?$/i.test(article.from) || !article.message_id) {
       throw new BadRequestException('Ответ разрешён только на синтетическое письмо стенда');
@@ -78,16 +78,22 @@ export class MailController {
     const requestHash = createHash('sha256').update(JSON.stringify([ref.id, content])).digest('hex');
     const requestKey = uuid(key);
     const id = randomUUID();
+    await currentUser(request);
+    await mailboxReference(user.id, ref.id, 'reply');
     const reserved = await db.query(
       `INSERT INTO mail_reply (id, actor_id, request_key, source_id, request_hash)
-       VALUES ($1, $2, $3, $4, $5) ON CONFLICT (actor_id, request_key) DO NOTHING`,
+       SELECT $1, $2, $3, $4, $5 WHERE EXISTS (SELECT 1 FROM mailbox_access g JOIN mail_article a USING (group_id)
+         WHERE a.id = $4 AND g.user_id = $2 AND g.can_read AND g.can_reply)
+       ON CONFLICT (actor_id, request_key) DO NOTHING`,
       [id, user.id, requestKey, ref.id, requestHash]
     );
     if (!reserved.rowCount) {
+      await mailboxReference(user.id, ref.id, 'reply');
       const { rows: [saved] } = await db.query(
         'SELECT id, request_hash, external_article_id FROM mail_reply WHERE actor_id = $1 AND request_key = $2',
         [user.id, requestKey]
       );
+      if (!saved) throw new NotFoundException();
       if (saved.request_hash !== requestHash) throw new ConflictException('Ключ уже использован для другого ответа');
       return { id: saved.id, status: saved.external_article_id ? 'accepted' : 'verify_delivery' };
     }

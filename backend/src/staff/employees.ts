@@ -14,7 +14,7 @@ const employeeView = `SELECT u.id, u.display_name, u.email, u.department_id, u.s
        WHEN z.credential <> '' THEN 'ready'
        ELSE 'not_connected' END AS chat_status
   FROM app_user u LEFT JOIN staff_chat_job job ON job.user_id = u.id
-  LEFT JOIN zulip_identity z ON z.user_id = u.id WHERE NOT u.technician`;
+  LEFT JOIN zulip_identity z ON z.user_id = u.id WHERE NOT u.technician AND NOT u.permission_director`;
 
 function assignment(data: Record<string, unknown>) {
   const { role } = data;
@@ -71,7 +71,7 @@ export class EmployeesController {
     const [name, department, role] = assignment(fields(body, employeeFields));
     const result = await db.query(
       `UPDATE app_user SET display_name = $2, department_id = $3, staff_role = $4
-       WHERE id = $1 AND active AND NOT technician AND EXISTS (SELECT 1 FROM department WHERE id = $3)`,
+       WHERE id = $1 AND active AND NOT technician AND NOT permission_director AND EXISTS (SELECT 1 FROM department WHERE id = $3)`,
       [id, name, department, role]
     );
     if (!result.rowCount) throw new NotFoundException('Сотрудник или подразделение недоступны');
@@ -84,7 +84,7 @@ export class EmployeesController {
     const id = uuid(rawId);
     await db.query(
       `UPDATE staff_chat_job SET failed = false, available_at = now() WHERE user_id = $1 AND failed
-       AND EXISTS (SELECT 1 FROM app_user WHERE id = $1 AND NOT technician)`, [id]
+       AND EXISTS (SELECT 1 FROM app_user WHERE id = $1 AND NOT technician AND NOT permission_director)`, [id]
     );
     return employee(id);
   }

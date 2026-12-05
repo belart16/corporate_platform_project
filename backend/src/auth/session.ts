@@ -7,7 +7,7 @@ import { db, transaction } from '../db.js';
 import { fields, requestOrigin, text } from '../http.js';
 import { verifyPassword } from './crypto.js';
 
-type User = { id: string; email: string; display_name: string; technician: boolean };
+type User = { id: string; email: string; display_name: string; technician: boolean; permission_director: boolean };
 type SessionUser = User & { session_expires_at: Date };
 const maxAge = 8 * 60 * 60;
 const attempts = new Map<string, { count: number; until: number }>();
@@ -41,7 +41,7 @@ export async function currentUser(request: IncomingMessage): Promise<SessionUser
   const value = token(request);
   if (!/^[0-9a-f]{64}$/.test(value)) throw new UnauthorizedException('Войдите в платформу');
   const { rows } = await db.query<SessionUser>(
-    `SELECT u.id, u.email, u.display_name, u.technician, s.expires_at AS session_expires_at
+    `SELECT u.id, u.email, u.display_name, u.technician, u.permission_director, s.expires_at AS session_expires_at
      FROM app_session s JOIN app_user u ON u.id = s.user_id
      WHERE s.token_hash = $1 AND s.expires_at > now() AND u.active`, [hash(value)]
   );
@@ -53,8 +53,11 @@ export async function requireTechnician(request: IncomingMessage): Promise<void>
   if (!(await currentUser(request)).technician) throw new ForbiddenException();
 }
 
-export function profile({ id, email, display_name, session_expires_at, technician }: SessionUser) {
-  return { id, email, display_name, session_expires_at, can_manage_staff: technician };
+export async function profile({ id, email, display_name, session_expires_at, technician, permission_director }: SessionUser) {
+  const canManage = !technician && (permission_director || Boolean((await db.query(
+    'SELECT 1 FROM permission_delegation WHERE user_id = $1 AND revoked_at IS NULL LIMIT 1', [id]
+  )).rowCount));
+  return { id, email, display_name, session_expires_at, can_manage_staff: technician, can_manage_permissions: canManage };
 }
 
 function setCookie(response: ServerResponse, value: string, age: number) {

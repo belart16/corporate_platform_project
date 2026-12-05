@@ -20,7 +20,7 @@ expected = data.fetch('expected')
     end
   end
   if matches.all? { |entries| entries.size == 1 }
-    puts "PASS T-007: IMAP подтвердил ответы из обоих ящиков, In-Reply-To и отсутствие дублей."
+    puts "PASS T-007: IMAP подтвердил #{expected.length} ожидаемых ответов, In-Reply-To и отсутствие дублей."
     exit
   end
   sleep 2

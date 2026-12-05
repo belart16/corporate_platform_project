@@ -115,7 +115,7 @@ export class ConversationsController {
     await requireTechnician(request);
     const target = uuid(id);
     await transaction(async client => {
-      const result = await client.query('UPDATE app_user SET active = false WHERE id = $1 AND NOT technician', [target]);
+      const result = await client.query('UPDATE app_user SET active = false WHERE id = $1 AND NOT technician AND NOT permission_director', [target]);
       if (!result.rowCount) throw new NotFoundException();
       await client.query('DELETE FROM app_session WHERE user_id = $1', [target]);
       await client.query("UPDATE zulip_identity SET revoke_pending = true WHERE user_id = $1 AND credential <> ''", [target]);

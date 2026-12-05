@@ -3,6 +3,7 @@ import { text } from 'node:stream/consumers';
 import { hashPassword } from './auth/crypto.js';
 import { db, migrate } from './db.js';
 import { history, individual, provision, provisioner, zulip, zulipUserPassword } from './integrations/zulip/client.js';
+import { ensureDirector } from './staff/director.js';
 
 const fixture = JSON.parse(await text(process.stdin)) as { passwords: Record<string, string>; groups: Record<string, number> };
 try {
@@ -10,6 +11,7 @@ try {
   for (const [address, group] of Object.entries(fixture.groups)) {
     await db.query('INSERT INTO mailbox (address, group_id) VALUES ($1, $2) ON CONFLICT DO NOTHING', [address, group]);
   }
+  await ensureDirector(fixture.passwords.DIRECTOR);
   const users = [
     { key: 'A', email: 'person-a@example.test', name: 'Назначающий', technician: false },
     { key: 'B', email: 'person-b@example.test', name: 'Исполнитель', technician: false },
@@ -39,10 +41,10 @@ try {
       if (user.key === 'B') testChat.recipient = external;
     }
     if (user.key === 'A') {
-      await db.query(
-        'INSERT INTO mailbox_grant (user_id, group_id, can_reply) SELECT $1, group_id, true FROM mailbox ON CONFLICT DO NOTHING',
-        [id]
-      );
+      await db.query(`INSERT INTO business_grant (user_id, group_id, operation)
+        SELECT $1, group_id, operation FROM mailbox CROSS JOIN (VALUES ('mail_read'), ('mail_reply'), ('mail_assign')) AS operations(operation)
+        WHERE NOT EXISTS (SELECT 1 FROM business_grant g WHERE g.user_id = $1 AND g.group_id = mailbox.group_id
+          AND g.operation = operations.operation AND g.granted_by IS NULL) ON CONFLICT DO NOTHING`, [id]);
     }
   }
   if (testChat.author && testChat.sender && testChat.recipient) {

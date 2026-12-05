@@ -4,7 +4,7 @@
 
 ## С чего начать
 
-[Функциональный срез E00 принят](docs/test-cases/E00-acceptance.md#результат-ручной-приёмки-04122026). В [этапе E01](docs/plans/E01-identity.md) [US-001 «Один вход»](docs/plans/E01-identity.md#us-001-результат-приёмки) и [US-002 «Сотрудники и подразделения»](docs/plans/US-002-staff-design.md#результат-ручной-приёмки) приняты владельцем и закрыты. По [US-003 «Выдача и отзыв прав»](docs/plans/US-003-permissions-design.md) подготовлены модель прав, эскиз экрана и сценарии приёмки. На согласовании полномочие выдавать и отзывать права. Для локального запуска нужны PowerShell 7, Node.js 24 LTS, npm 11 и запущенный Docker Desktop с контекстом `desktop-linux`.
+[Функциональный срез E00 принят](docs/test-cases/E00-acceptance.md#результат-ручной-приёмки-04122026). В [этапе E01](docs/plans/E01-identity.md) [US-001 «Один вход»](docs/plans/E01-identity.md#us-001-результат-приёмки) и [US-002 «Сотрудники и подразделения»](docs/plans/US-002-staff-design.md#результат-ручной-приёмки) приняты владельцем и закрыты. В [US-003 «Выдача и отзыв прав»](docs/plans/US-003-permissions-design.md) реализованы выдача, отзыв и делегирование бизнес-прав. [Ручная приёмка US-003](docs/plans/US-003-permissions-design.md#ручная-приёмка) ожидает проверки владельцем. Для локального запуска нужны PowerShell 7, Node.js 24 LTS, npm 11 и запущенный Docker Desktop с контекстом `desktop-linux`.
 
 ### Базовый запуск
 
@@ -82,6 +82,14 @@ npm.cmd run test:real -- --output=test-results/e01-identity --grep US-001
 
 ```powershell
 npm.cmd run test:real -- --output=test-results/us002-targeted --grep US-002
+```
+
+После обновления `app` и `worker` для US-003 подготовьте синтетическую учётную запись `director@example.test`. При первой подготовке полного контура она создаётся штатным запуском `infra/start-e00.ps1 -Integration`. На действующем стенде используйте команды ниже. Сценарий добавляет отсутствующий пароль в `.env.integration` и сохраняет действующий пароль при повторном запуске.
+
+```powershell
+pwsh -NoProfile -File infra/init-director.ps1
+npm.cmd run test:real -- --output=test-results/us003-targeted --grep US-003
+pwsh -NoProfile -File infra/check-replies.ps1 -ExpectedFile test-results/expected-us003-replies.json
 ```
 
 ## Структура проекта

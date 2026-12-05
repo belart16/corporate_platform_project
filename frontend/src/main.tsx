@@ -1,16 +1,17 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Staff } from './staff';
+import { Permissions } from './permissions';
 import './style.css';
 
 type Person = { id: string; display_name: string };
-type Profile = Person & { email: string; session_expires_at: string; can_manage_staff: boolean };
+type Profile = Person & { email: string; session_expires_at: string; can_manage_staff: boolean; can_manage_permissions: boolean };
 type Mail = { id: string; mailbox: string; subject: string };
 type Article = Mail & { body: string; canAssign: boolean; canReply: boolean; files: { id: number; filename: string }[] };
-type Task = { id: string; assignee_id: string; source_id: string; instruction: string; due_at: string; result: string | null };
+type Task = { id: string; assignee_id: string; source_id: string | null; instruction: string; due_at: string; result: string | null };
 type Message = { id: number; sender: string; content: string; files: number[] };
 type Notice = { task_id: string };
-const modules = ['Чаты', 'Входящая почта', 'Поручения', 'Сотрудники'] as const;
+const modules = ['Чаты', 'Входящая почта', 'Поручения', 'Сотрудники', 'Права доступа'] as const;
 type Section = typeof modules[number] | 'Профиль';
 
 const api = '/api/v1';
@@ -99,6 +100,7 @@ function Workspace({ user, endSession }: { user: Profile; endSession: (message?:
   const [section, setSection] = useState<Section>('Чаты');
   const [people, setPeople] = useState<Person[]>([]);
   const [notices, setNotices] = useState<Notice[]>([]);
+  const [canManagePermissions, setCanManagePermissions] = useState(user.can_manage_permissions);
   const [articleId, setArticleId] = useState(() => new URLSearchParams(location.search).get('article'));
   const [taskId, setTaskId] = useState(() => new URLSearchParams(location.search).get('task'));
 
@@ -112,7 +114,10 @@ function Workspace({ user, endSession }: { user: Profile; endSession: (message?:
 
   useEffect(() => {
     request<Person[]>('/people').then(setPeople).catch(fail);
-    const refresh = () => request<Notice[]>('/notifications').then(setNotices).catch(fail);
+    const refresh = () => {
+      void request<Notice[]>('/notifications').then(setNotices).catch(fail);
+      void request<Profile>('/me').then(profile => setCanManagePermissions(profile.can_manage_permissions)).catch(fail);
+    };
     void refresh();
     const timer = setInterval(refresh, 3000);
     return () => clearInterval(timer);
@@ -138,7 +143,8 @@ function Workspace({ user, endSession }: { user: Profile; endSession: (message?:
     history.replaceState(null, '', query);
   }
 
-  const activeSection = taskId ? 'Поручения' : articleId ? 'Входящая почта' : section;
+  const availableSection = section === 'Права доступа' && !canManagePermissions ? 'Чаты' : section;
+  const activeSection = taskId ? 'Поручения' : articleId ? 'Входящая почта' : availableSection;
   const recipients = people.filter(person => person.id !== user.id);
   return <main className="shell">
     <header>
@@ -154,7 +160,8 @@ function Workspace({ user, endSession }: { user: Profile; endSession: (message?:
       </div>
     </header>
     <nav aria-label="Разделы">
-      {modules.filter(label => label !== 'Сотрудники' || user.can_manage_staff).map(label =>
+      {modules.filter(label => (label !== 'Сотрудники' || user.can_manage_staff) &&
+        (label !== 'Права доступа' || canManagePermissions)).map(label =>
         <button type="button" key={label} aria-current={label === activeSection ? 'page' : undefined}
           onClick={() => open(label)}>{label}</button>)}
       {notices.length > 0 && <button className="secondary" type="button" onClick={() => open('Поручения', notices[0].task_id)}>
@@ -164,6 +171,7 @@ function Workspace({ user, endSession }: { user: Profile; endSession: (message?:
     {error && <p role="alert">{error}</p>}
     {activeSection === 'Сотрудники' && user.can_manage_staff &&
       <Staff request={request} fail={fail} clearError={() => setError('')} />}
+    {activeSection === 'Права доступа' && canManagePermissions && <Permissions request={request} fail={fail} />}
     {activeSection === 'Профиль' && <section className="profile" aria-labelledby="profile-title">
       <h2 id="profile-title">Профиль</h2>
       <dl className="profile-details panel">
@@ -321,6 +329,7 @@ function Tasks({ id, user, openTask, openArticle, notices, fail }: {
       setTask(await request<Task>('/tasks/' + id));
     } catch (error) { fail(error); }
   }
+  const sourceId = task?.source_id;
   return <section><h2>Поручения</h2>
     {!id && (tasks.length ? <ul className="entries">{tasks.map(item => <li key={item.id}>
       <button className="entry" onClick={() => openTask(item.id)}>{item.instruction}
@@ -329,7 +338,7 @@ function Tasks({ id, user, openTask, openArticle, notices, fail }: {
     {task?.id === id && task && <article className="panel">
       <h3>{task.instruction}</h3>
       <p>Срок до {new Date(task.due_at).toLocaleString('ru-RU')}</p>
-      <button className="secondary" onClick={() => openArticle(task.source_id)}>Открыть материалы письма</button>
+      {sourceId && <button className="secondary" onClick={() => openArticle(sourceId)}>Открыть материалы письма</button>}
       {task.result ? <><h3>Результат</h3><p className="content">{task.result}</p></>
         : task.assignee_id === user.id && <form onSubmit={result}>
           <label>Результат<textarea name="result" maxLength={4000} required /></label>

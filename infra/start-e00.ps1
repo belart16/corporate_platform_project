@@ -76,7 +76,7 @@ try {
 
     Invoke-Compose up -d --wait --wait-timeout 120 app
     $passwords = @{}
-    foreach ($role in @('A', 'B', 'C', 'TECH', 'TEMP')) { $passwords[$role] = $local["E00_PERSON_${role}_PASSWORD"] }
+    foreach ($role in @('A', 'B', 'C', 'TECH', 'TEMP', 'DIRECTOR')) { $passwords[$role] = $local["E00_PERSON_${role}_PASSWORD"] }
     @{passwords=$passwords; groups=$zammad.groups} | ConvertTo-Json -Compress |
         Invoke-Compose run --rm --no-deps -T worker node backend/dist/fixture.js
     Invoke-Compose exec -T zammad-railsserver bundle exec rails runner /e00/fixtures/letters.rb

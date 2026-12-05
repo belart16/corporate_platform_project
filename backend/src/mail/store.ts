@@ -57,24 +57,31 @@ export async function readSource(ref: Reference) {
   return { ticket, article };
 }
 
-export async function mailboxReference(actorId: string, sourceId: string, reply = false): Promise<Reference> {
+export async function mailboxReference(actorId: string, sourceId: string, operation: 'read' | 'reply' | 'assign' = 'read'): Promise<Reference> {
   const { rows: [ref] } = await db.query<Reference>(
     `SELECT a.*, m.address FROM mail_article a JOIN mailbox m USING (group_id)
-     JOIN mailbox_grant g USING (group_id) WHERE a.id = $1 AND g.user_id = $2 AND (NOT $3 OR g.can_reply)`,
-    [sourceId, actorId, reply]
+     JOIN mailbox_access g USING (group_id) WHERE a.id = $1 AND g.user_id = $2 AND g.can_read
+     AND ($3 <> 'reply' OR g.can_reply) AND ($3 <> 'assign' OR g.can_assign)`,
+    [sourceId, actorId, operation]
   );
   if (!ref) throw new NotFoundException();
   return ref;
 }
 
-export async function materialReference(actorId: string, sourceId: string, attachmentId?: number): Promise<Reference> {
-  const { rows: [ref] } = await db.query<Reference>(
-    `SELECT a.*, m.address FROM mail_article a JOIN mailbox m USING (group_id)
-     WHERE a.id = $1 AND (EXISTS (SELECT 1 FROM mailbox_grant WHERE group_id = a.group_id AND user_id = $2)
-        OR EXISTS (SELECT 1 FROM task WHERE source_id = a.id AND assignee_id = $2
-          AND ($3::bigint IS NULL OR $3 = ANY(attachment_ids))))`,
-    [sourceId, actorId, attachmentId ?? null]
-  );
-  if (!ref) throw new NotFoundException();
-  return ref;
+export async function materialReference(actorId: string, sourceId: string, attachmentId?: number) {
+  const { rows: [access] } = await db.query<Reference & {
+    can_read: boolean; can_reply: boolean; can_assign: boolean; materials: boolean; allowed: string[];
+  }>(`WITH materials AS (
+      SELECT attachment_ids FROM business_grant WHERE user_id = $1 AND source_id = $2 AND revoked_at IS NULL
+      UNION ALL SELECT attachment_ids FROM task WHERE assignee_id = $1 AND source_id = $2
+    )
+    SELECT a.*, m.address, COALESCE(g.can_read, false) AS can_read, COALESCE(g.can_reply, false) AS can_reply,
+      COALESCE(g.can_assign, false) AS can_assign, EXISTS (SELECT 1 FROM materials) AS materials,
+      ARRAY(SELECT DISTINCT unnest(attachment_ids) FROM materials) AS allowed
+    FROM mail_article a JOIN mailbox m USING (group_id)
+    LEFT JOIN mailbox_access g ON g.group_id = a.group_id AND g.user_id = $1 WHERE a.id = $2`,
+    [actorId, sourceId]);
+  if (!access || (!access.can_read && (!access.materials ||
+    (attachmentId !== undefined && !access.allowed.includes(String(attachmentId)))))) throw new NotFoundException();
+  return access;
 }
