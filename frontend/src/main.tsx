@@ -7,7 +7,8 @@ import './style.css';
 type Person = { id: string; display_name: string };
 type Profile = Person & { email: string; session_expires_at: string; can_manage_staff: boolean; can_manage_permissions: boolean };
 type Mail = { id: string; mailbox: string; subject: string };
-type Article = Mail & { body: string; canAssign: boolean; canReply: boolean; files: { id: number; filename: string }[] };
+type Materials = Omit<Mail, 'id'> & { body: string; files: { id: number; filename: string }[] };
+type Article = Materials & { id: string; canAssign: boolean; canReply: boolean };
 type Task = { id: string; assignee_id: string; source_id: string | null; instruction: string; due_at: string; result: string | null };
 type Message = { id: number; sender: string; content: string; files: number[] };
 type Notice = { task_id: string };
@@ -186,7 +187,7 @@ function Workspace({ user, endSession }: { user: Profile; endSession: (message?:
     {activeSection === 'Входящая почта' && <Inbox id={articleId} people={recipients}
       openArticle={id => open('Входящая почта', id)} openTask={id => open('Поручения', id)} fail={fail} />}
     {activeSection === 'Поручения' && <Tasks id={taskId} user={user} openTask={id => open('Поручения', id)}
-      openArticle={id => open('Входящая почта', id)} notices={notices} fail={fail} />}
+      notices={notices} fail={fail} />}
   </main>;
 }
 
@@ -309,14 +310,16 @@ function Inbox({ id, people, openArticle, openTask, fail }: {
   </section>;
 }
 
-function Tasks({ id, user, openTask, openArticle, notices, fail }: {
-  id: string | null; user: Person; openTask: (id: string) => void; openArticle: (id: string) => void;
+function Tasks({ id, user, openTask, notices, fail }: {
+  id: string | null; user: Person; openTask: (id: string) => void;
   notices: Notice[]; fail: (error: unknown) => void;
 }) {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [task, setTask] = useState<Task>();
+  const [showMaterials, setShowMaterials] = useState(false);
   useEffect(() => {
     setTask(undefined);
+    setShowMaterials(false);
     if (id) request<Task>('/tasks/' + id).then(setTask).catch(fail);
     else request<Task[]>('/tasks').then(setTasks).catch(fail);
   }, [id]);
@@ -338,13 +341,41 @@ function Tasks({ id, user, openTask, openArticle, notices, fail }: {
     {task?.id === id && task && <article className="panel">
       <h3>{task.instruction}</h3>
       <p>Срок до {new Date(task.due_at).toLocaleString('ru-RU')}</p>
-      {sourceId && <button className="secondary" onClick={() => openArticle(sourceId)}>Открыть материалы письма</button>}
+      {sourceId && <>
+        <button type="button" className="secondary" aria-expanded={showMaterials} onClick={() => setShowMaterials(value => !value)}>
+          {showMaterials ? 'Скрыть материалы письма' : 'Открыть материалы письма'}
+        </button>
+        {showMaterials && <TaskMaterials key={task.id} id={task.id} fail={fail} />}
+      </>}
       {task.result ? <><h3>Результат</h3><p className="content">{task.result}</p></>
         : task.assignee_id === user.id && <form onSubmit={result}>
           <label>Результат<textarea name="result" maxLength={4000} required /></label>
           <button>Представить результат</button>
         </form>}
     </article>}
+  </section>;
+}
+
+function TaskMaterials({ id, fail }: { id: string; fail: (error: unknown) => void }) {
+  const [materials, setMaterials] = useState<Materials | null>();
+  const path = `/tasks/${id}/materials`;
+  useEffect(() => {
+    let active = true;
+    request<Materials>(path).then(value => { if (active) setMaterials(value); }).catch(error => {
+      if (active) { setMaterials(null); fail(error); }
+    });
+    return () => { active = false; };
+  }, [path, fail]);
+
+  if (materials === undefined) return <p role="status">Загрузка материалов…</p>;
+  if (!materials) return null;
+  return <section className="panel" aria-label="Материалы поручения">
+    <h4>{materials.subject}</h4>
+    <p className="meta">{materials.mailbox}</p>
+    <p className="content">{materials.body}</p>
+    {materials.files.length ? <ul aria-label="Вложения поручения">{materials.files.map(file => <li key={file.id}>
+      <a href={`${api}${path}/files/${file.id}`} download={file.filename}>{file.filename}</a>
+    </li>)}</ul> : <p>В этом поручении нет доступных вложений.</p>}
   </section>;
 }
 

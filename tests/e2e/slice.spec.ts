@@ -70,7 +70,6 @@ test('EN-004 письмо → поручение → уведомление → 
   const checksum = (data: Buffer | string) => createHash('sha256').update(data).digest('hex');
   expect(checksum(await fileResponse.body())).toBe(checksum('Синтетическое вложение для исполнителя.'));
   const unsharedFileUrl = sourceUrl + '/files/' + unshared.id;
-  expect((await b.api.get(unsharedFileUrl)).status()).toBe(404);
   const data = {
     sourceId: source.id, assigneeId: b.id, instruction: 'Проверить синтетический расчёт',
     dueAt: new Date(Date.now() + 86_400_000).toISOString(), attachmentIds: [file.id]
@@ -85,7 +84,6 @@ test('EN-004 письмо → поручение → уведомление → 
     .filter((entry: { task_id: string }) => entry.task_id === task).length).toBe(1);
   expect((await b.api.get(taskUrl)).status()).toBe(200);
   expect((await b.api.get(fileUrl)).status()).toBe(200);
-  expect((await b.api.get(unsharedFileUrl)).status()).toBe(404);
   for (const path of [taskUrl, sourceUrl, fileUrl]) {
     expect((await c.api.get(path)).status(), path).toBe(404);
   }
@@ -101,6 +99,34 @@ test('EN-004 письмо → поручение → уведомление → 
   const bPage = await b.context.newPage();
   await bPage.goto('/');
   await bPage.getByRole('button', { name: 'Открыть последнее уведомление' }).click();
+  await test.step('Два поручения из одного письма показывают разные выбранные файлы', async () => {
+    const second = await a.api.post('/api/v1/tasks', {
+      headers: { 'Idempotency-Key': randomUUID() },
+      data: { ...data, instruction: 'Проверить второе вложение', attachmentIds: [unshared.id] }
+    });
+    expect(second.status()).toBe(201);
+    const otherTaskUrl = '/api/v1/tasks/' + (await second.json()).id;
+    expect((await b.api.get(unsharedFileUrl)).status()).toBe(200);
+
+    await bPage.getByRole('button', { name: 'Открыть материалы письма' }).click();
+    await expect(bPage.getByRole('link', { name: 'reference.txt' })).toBeVisible();
+    await expect(bPage.getByRole('link', { name: 'unshared.txt' })).toHaveCount(0);
+    await expect(bPage.getByRole('heading', { name: 'Поручения' })).toBeVisible();
+    const selectedUrl = `${taskUrl}/materials/files/${file.id}`;
+    await expect(bPage.getByRole('link', { name: 'reference.txt' })).toHaveAttribute('href', selectedUrl);
+    const selected = await b.api.get(selectedUrl);
+    expect(selected.status()).toBe(200);
+    expect(checksum(await selected.body())).toBe(checksum(await fileResponse.body()));
+    expect((await b.api.get(`${taskUrl}/materials/files/${unshared.id}`)).status()).toBe(404);
+    expect((await a.api.get(`${taskUrl}/materials/files/${unshared.id}`)).status()).toBe(404);
+    const other = await b.api.get(`${otherTaskUrl}/materials`);
+    expect(other.status()).toBe(200);
+    expect((await other.json()).files).toEqual([unshared]);
+    expect((await b.api.get(`${otherTaskUrl}/materials/files/${unshared.id}`)).status()).toBe(200);
+    expect((await b.api.get(`${otherTaskUrl}/materials/files/${file.id}`)).status()).toBe(404);
+    expect((await c.api.get(`${taskUrl}/materials`)).status()).toBe(404);
+    expect((await c.api.get(selectedUrl)).status()).toBe(404);
+  });
   await bPage.getByLabel('Результат', { exact: true }).fill('Расчёт проверен');
   await bPage.getByRole('button', { name: 'Представить результат' }).click();
   await expect(bPage.getByText('Расчёт проверен', { exact: true })).toBeVisible();

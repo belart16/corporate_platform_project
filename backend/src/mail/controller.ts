@@ -7,8 +7,8 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { currentUser } from '../auth/session.js';
 import { db } from '../db.js';
 import { download, fields, numberId, text, uuid } from '../http.js';
-import { zammad, zammadRequest, type Article } from '../integrations/zammad/client.js';
-import { materialReference, mailboxReference, readSource, type Reference } from './store.js';
+import { zammad, type Article } from '../integrations/zammad/client.js';
+import { materialReference, mailboxReference, readAttachment, readSource, type Reference } from './store.js';
 import { signedBody } from './webhook.js';
 
 @Controller('api/v1')
@@ -55,11 +55,7 @@ export class MailController {
     const user = await currentUser(request);
     const fileId = numberId(file);
     const ref = await materialReference(user.id, uuid(id), fileId);
-    const { article } = await readSource(ref);
-    if (!article.attachments.some(attachment => attachment.id === fileId)) throw new NotFoundException();
-    const upstream = await zammadRequest(`ticket_attachment/${ref.ticket_id}/${ref.article_id}/${fileId}`);
-    if (!upstream.ok) throw new NotFoundException();
-    await download(upstream, response, async () => {
+    await download(await readAttachment(ref, fileId), response, async () => {
       await currentUser(request);
       await materialReference(user.id, ref.id, fileId);
     });

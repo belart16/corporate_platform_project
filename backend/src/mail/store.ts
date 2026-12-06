@@ -1,7 +1,7 @@
 import { NotFoundException } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { db } from '../db.js';
-import { canonicalMessageId, isIncoming, zammad, type Article, type Ticket } from '../integrations/zammad/client.js';
+import { canonicalMessageId, isIncoming, zammad, zammadRequest, type Article, type Ticket } from '../integrations/zammad/client.js';
 
 export type Reference = { id: string; group_id: string; ticket_id: string; article_id: string; address: string };
 
@@ -55,6 +55,14 @@ export async function readSource(ref: Reference) {
   const article = await zammad<Article>('ticket_articles/' + ref.article_id);
   if (!isIncoming(article) || String(article.ticket_id) !== ref.ticket_id) throw new NotFoundException();
   return { ticket, article };
+}
+
+export async function readAttachment(ref: Reference, fileId: number) {
+  const { article } = await readSource(ref);
+  if (!article.attachments.some(attachment => attachment.id === fileId)) throw new NotFoundException();
+  const response = await zammadRequest(`ticket_attachment/${ref.ticket_id}/${ref.article_id}/${fileId}`);
+  if (!response.ok) throw new NotFoundException();
+  return response;
 }
 
 export async function mailboxReference(actorId: string, sourceId: string, operation: 'read' | 'reply' | 'assign' = 'read'): Promise<Reference> {

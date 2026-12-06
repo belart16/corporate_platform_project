@@ -198,7 +198,9 @@ test('US-003 / US-004 директор делегирует выдачу и от
     await test.step('US-004 чужие письма, файлы и поручения скрыты, уведомление следует за правом исполнителя', async () => {
       for (const [path, absent] of [[articleUrl, `${articles}/${randomUUID()}`],
         [`${articleUrl}/files/${shared.id}`, `${articles}/${randomUUID()}/files/${shared.id}`],
-        [`/api/v1/tasks/${taskId}`, `/api/v1/tasks/${randomUUID()}`]]) {
+        [`/api/v1/tasks/${taskId}`, `/api/v1/tasks/${randomUUID()}`],
+        [`/api/v1/tasks/${taskId}/materials`, `/api/v1/tasks/${randomUUID()}/materials`],
+        [`/api/v1/tasks/${taskId}/materials/files/${shared.id}`, `/api/v1/tasks/${randomUUID()}/materials/files/${shared.id}`]]) {
         const [denied, unknown] = await Promise.all([tech.get(path), tech.get(absent)]);
         expect(denied.status()).toBe(404);
         expect(await denied.json()).toEqual(await unknown.json());
@@ -211,6 +213,9 @@ test('US-003 / US-004 директор делегирует выдачу и от
       expect((await tech.get('/api/v1/messages')).status()).toBe(404);
       expect((await tech.get('/api/v1/events', { timeout: 5000 })).status()).toBe(404);
       expect((await recipient.get(`/api/v1/tasks/${otherTaskId}`)).status()).toBe(404);
+      const emptyMaterials = await recipient.get(`/api/v1/tasks/${taskId}/materials`);
+      expect(emptyMaterials.status()).toBe(200);
+      expect(await emptyMaterials.json()).toMatchObject({ files: [] });
       expect((await tech.post(`/api/v1/tasks/${taskId}/result`, { data: { result: 'Проверка T-012' } })).status()).toBe(404);
       expect((await recipient.post(`/api/v1/tasks/${otherTaskId}/result`, { data: { result: 'Проверка T-012' } })).status()).toBe(404);
       fixture(`

@@ -1,10 +1,10 @@
-import { BadRequestException, Body, ConflictException, Controller, Get, Headers, NotFoundException, Param, Post, Req } from '@nestjs/common';
+import { BadRequestException, Body, ConflictException, Controller, Get, Headers, NotFoundException, Param, Post, Req, Res } from '@nestjs/common';
 import { createHash, randomUUID } from 'node:crypto';
-import type { IncomingMessage } from 'node:http';
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import { currentUser } from '../auth/session.js';
 import { db, transaction } from '../db.js';
-import { fields, numberId, text, uuid } from '../http.js';
-import { mailboxReference, readSource } from '../mail/store.js';
+import { download, fields, numberId, text, uuid } from '../http.js';
+import { mailboxReference, materialReference, readAttachment, readSource } from '../mail/store.js';
 
 const view = `id, creator_id, assignee_id, CASE WHEN assignee_id = $1 OR EXISTS (
   SELECT 1 FROM mail_article a JOIN mailbox_access m USING (group_id) WHERE a.id = task.source_id AND m.user_id = $1 AND m.can_read
@@ -16,6 +16,16 @@ const visible = `(creator_id = $1 OR assignee_id = $1 OR EXISTS (
   WHERE g.user_id = $1 AND g.operation = 'department_tasks' AND g.revoked_at IS NULL
     AND u.active AND u.staff_role = 'head' AND u.department_id = g.department_id AND g.department_id = task.department_id
 ))`;
+
+async function taskMaterials(actorId: string, taskId: string, fileId?: number) {
+  const { rows: [task] } = await db.query<{ source_id: string; attachment_ids: string[] }>(
+    `SELECT source_id, attachment_ids FROM task WHERE id = $2 AND ${visible}
+     AND ($3::bigint IS NULL OR $3 = ANY(attachment_ids))`, [actorId, taskId, fileId ?? null]
+  );
+  if (!task) throw new NotFoundException();
+  const access = await materialReference(actorId, task.source_id, fileId);
+  return { access, selected: task.attachment_ids };
+}
 
 @Controller('api/v1')
 export class TasksController {
@@ -35,6 +45,35 @@ export class TasksController {
     );
     if (!task) throw new NotFoundException();
     return task;
+  }
+
+  @Get('tasks/:id/materials')
+  async materials(@Req() request: IncomingMessage, @Param('id') id: string) {
+    const user = await currentUser(request);
+    const taskId = uuid(id);
+    const initial = await taskMaterials(user.id, taskId);
+    const { article, ticket } = await readSource(initial.access);
+    await currentUser(request);
+    const { access, selected } = await taskMaterials(user.id, taskId);
+    if (access.id !== initial.access.id) throw new NotFoundException();
+    const files = article.attachments.filter(({ id }) => selected.includes(String(id)) &&
+      (access.can_read || access.allowed.includes(String(id))));
+    return { subject: article.subject || ticket.title, mailbox: access.address, body: article.body,
+      files: files.map(({ id, filename }) => ({ id, filename })) };
+  }
+
+  @Get('tasks/:id/materials/files/:file')
+  async attachment(@Req() request: IncomingMessage, @Res() response: ServerResponse,
+    @Param('id') id: string, @Param('file') file: string) {
+    const user = await currentUser(request);
+    const taskId = uuid(id);
+    const fileId = numberId(file);
+    const { access } = await taskMaterials(user.id, taskId, fileId);
+    await download(await readAttachment(access, fileId), response, async () => {
+      await currentUser(request);
+      const current = await taskMaterials(user.id, taskId, fileId);
+      if (current.access.id !== access.id) throw new NotFoundException();
+    });
   }
 
   @Post('tasks')
