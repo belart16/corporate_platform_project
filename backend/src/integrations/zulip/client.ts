@@ -6,7 +6,8 @@ import { fetchUpstream } from '../../http.js';
 
 type Credential = { email: string; key: string };
 export type Message = { id: number; sender_full_name: string; sender_id: number; content: string; subject: string;
-  display_recipient?: string | { id: number; full_name: string }[] };
+  stream_id?: number; display_recipient?: string | { id: number; full_name: string }[] };
+type Subscription = { stream_id: number; name: string; invite_only: boolean };
 const origin = () => {
   if (!process.env.ZULIP_ORIGIN) throw new ServiceUnavailableException('Zulip не настроен');
   return process.env.ZULIP_ORIGIN;
@@ -94,17 +95,39 @@ export async function provision(userId: string, email: string, name: string, pas
 
 export async function queue(credential: Credential) {
   return zulip<{ queue_id: string; last_event_id: number }>('register', credential, {
-    method: 'POST', body: new URLSearchParams({ event_types: '["message"]', apply_markdown: 'false' })
+    method: 'POST', body: new URLSearchParams({ event_types: '["message","subscription"]', apply_markdown: 'false',
+      allow_empty_topic_name: 'true' })
   });
 }
 
-export async function history(credential: Credential, search?: string, recipients?: number[]) {
-  const params = new URLSearchParams({ anchor: 'newest', num_before: '100', num_after: '0', apply_markdown: 'false' });
+export async function subscriptions(credential: Credential) {
+  return (await zulip<{ subscriptions: Subscription[] }>('users/me/subscriptions', credential)).subscriptions;
+}
+
+export async function requireSubscription(credential: Credential, id: number) {
+  if (!(await subscriptions(credential)).some(channel => channel.stream_id === id)) throw new NotFoundException();
+}
+
+export async function subscribedMessages(credential: Credential, messages: Message[]) {
+  if (!messages.some(message => message.stream_id !== undefined)) return messages;
+  const ids = new Set((await subscriptions(credential)).map(channel => channel.stream_id));
+  return messages.filter(message => message.stream_id === undefined || ids.has(message.stream_id));
+}
+
+export async function history(credential: Credential, search?: string, recipients?: number[],
+  channel?: { id: number; topic?: string }) {
+  const params = new URLSearchParams({ anchor: 'newest', num_before: '100', num_after: '0', apply_markdown: 'false',
+    allow_empty_topic_name: 'true' });
   const narrow = [];
   if (search) narrow.push({ operator: 'search', operand: search });
   if (recipients) narrow.push({ operator: 'dm', operand: recipients });
+  if (channel) narrow.push({ operator: 'channel', operand: channel.id });
+  if (channel?.topic !== undefined) narrow.push({ operator: 'topic', operand: channel.topic });
   if (narrow.length) params.set('narrow', JSON.stringify(narrow));
-  return (await zulip<{ messages: Message[] }>('messages?' + params, credential)).messages;
+  const { messages } = await zulip<{ messages: Message[] }>('messages?' + params, credential);
+  if (!channel) return subscribedMessages(credential, messages);
+  await requireSubscription(credential, channel.id);
+  return messages.filter(message => message.stream_id === channel.id);
 }
 
 export async function revokeZulip(externalId: string) {
@@ -126,7 +149,9 @@ export async function revokeUnlinkedZulip(email: string) {
 
 export async function visibleMessage(messageId: number, credential: Credential) {
   try {
-    return (await zulip<{ message: Message }>('messages/' + messageId + '?apply_markdown=false', credential)).message;
+    const { message } = await zulip<{ message: Message }>(`messages/${messageId}?apply_markdown=false&allow_empty_topic_name=true`, credential);
+    if (message.stream_id !== undefined) await requireSubscription(credential, message.stream_id);
+    return message;
   } catch (error) {
     if (error instanceof BadRequestException) throw new NotFoundException();
     throw error;
@@ -159,6 +184,7 @@ export function messageView(message: Message) {
   const members = directMembers(message);
   return {
     id: message.id, sender_id: message.sender_id, sender: message.sender_full_name,
+    channel_id: message.stream_id ?? null,
     topic: message.subject, content: message.content.replace(/\/user_uploads\/[^\s)]+/g, 'вложение'),
     files: filePaths(message.content).map((_, index) => index + 1),
     conversation: members ? { key: members.map(member => member.id).join(','),

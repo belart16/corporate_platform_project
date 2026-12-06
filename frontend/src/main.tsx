@@ -6,7 +6,7 @@ import { Chats } from './chats';
 import './style.css';
 
 type Person = { id: string; display_name: string };
-type ChatPerson = Person & { chat_ready: boolean };
+type ChatPerson = Person & { chat_ready: boolean; director: boolean };
 type Profile = Person & { email: string; session_expires_at: string; can_manage_staff: boolean; can_manage_permissions: boolean };
 type Mail = { id: string; mailbox: string; subject: string };
 type Materials = Omit<Mail, 'id'> & { body: string; files: { id: number; filename: string }[] };
@@ -184,7 +184,7 @@ function Workspace({ user, endSession }: { user: Profile; endSession: (message?:
         </time></dd></div>
       </dl>
     </section>}
-    {activeSection === 'Чаты' && <Chats people={recipients} request={request} fail={fail} clearError={() => setError('')} />}
+    {activeSection === 'Чаты' && <Chats people={people} userId={user.id} request={request} fail={fail} clearError={() => setError('')} />}
     {activeSection === 'Входящая почта' && <Inbox id={articleId} people={recipients}
       openArticle={id => open('Входящая почта', id)} openTask={id => open('Поручения', id)} fail={fail} />}
     {activeSection === 'Поручения' && <Tasks id={taskId} user={user} openTask={id => open('Поручения', id)}

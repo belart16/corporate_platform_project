@@ -8,6 +8,7 @@ import { migrate } from './db.js';
 import { HealthController } from './health.js';
 import { AuthController } from './auth/controller.js';
 import { ConversationsController } from './conversations/controller.js';
+import { ChannelManagementController } from './conversations/channel-management.js';
 import { MailController, MailWebhookController } from './mail/controller.js';
 import { TasksController } from './tasks/controller.js';
 import { DepartmentsController } from './staff/departments.js';
@@ -15,7 +16,7 @@ import { EmployeesController } from './staff/employees.js';
 import { PermissionsController } from './staff/permissions.js';
 
 @Module({
-  controllers: [HealthController, AuthController, ConversationsController, MailController, MailWebhookController,
+  controllers: [HealthController, AuthController, ConversationsController, ChannelManagementController, MailController, MailWebhookController,
     TasksController, DepartmentsController, EmployeesController, PermissionsController]
 })
 class AppModule {}

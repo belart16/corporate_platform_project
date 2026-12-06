@@ -1,8 +1,11 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { ChannelManagement } from './channel-management';
 
-type Person = { id: string; display_name: string; chat_ready: boolean };
+type Person = { id: string; display_name: string; chat_ready: boolean; director: boolean };
 type Conversation = { key: string; participants: string[] };
-type Message = { id: number; sender: string; content: string; files: number[]; conversation: Conversation | null };
+type Message = { id: number; sender: string; content: string; topic: string; channel_id: number | null;
+  files: number[]; conversation: Conversation | null };
+type Channel = { id: number; name: string; private: boolean };
 type Request = <T>(path: string, method?: string, data?: unknown, key?: string) => Promise<T>;
 const api = '/api/v1';
 
@@ -15,10 +18,21 @@ function conversationLabel({ participants }: Conversation) {
   return `${participants.length > 2 ? 'Группа' : 'Личная беседа'} · ${participants.join(', ')}`;
 }
 
-export function Chats({ people, request, fail, clearError }: {
-  people: Person[]; request: Request; fail: (error: unknown) => void; clearError: () => void;
+function ChatMessages({ messages, showConversation = false }: { messages: Message[]; showConversation?: boolean }) {
+  return <ul className="entries" aria-label="Сообщения">{messages.map(message => <li key={message.id}>
+    <strong>{message.sender}</strong>
+    {showConversation && message.conversation && <span className="meta">{conversationLabel(message.conversation)}</span>}
+    <p className="content">{message.content}</p>
+    {message.files.map(file => <a key={file} href={`${api}/messages/${message.id}/files/${file}`}>Скачать вложение {file}</a>)}
+  </li>)}</ul>;
+}
+
+export function Chats({ people, userId, request, fail, clearError }: {
+  people: Person[]; userId: string; request: Request; fail: (error: unknown) => void; clearError: () => void;
 }) {
   const [recent, setRecent] = useState<Message[]>([]);
+  const [channels, setChannels] = useState<Channel[]>([]);
+  const [channelId, setChannelId] = useState<number>();
   const [selected, setSelected] = useState<{ anchor: number; conversation: Conversation }>();
   const [history, setHistory] = useState<Message[]>([]);
   const [ready, setReady] = useState(false);
@@ -28,12 +42,27 @@ export function Chats({ people, request, fail, clearError }: {
 
   useEffect(() => {
     let active = true;
-    const refresh = () => request<Message[]>('/messages').then(data => {
-      if (active) { setRecent(items => merge(items, data)); setReady(true); }
-    }).catch(error => { if (active) fail(error); });
+    let revision = 0;
+    const clearChannels = () => {
+      revision++;
+      setChannels([]);
+      setRecent(items => items.filter(message => message.channel_id === null));
+    };
+    const refresh = () => {
+      const version = ++revision;
+      return Promise.all([request<Message[]>('/messages'), request<Channel[]>('/channels')]).then(([data, items]) => {
+        if (!active || version !== revision) return;
+        setChannels(items);
+        setRecent(messages => merge(messages, data));
+        setReady(true);
+        setChannelId(id => items.some(channel => channel.id === id) ? id : undefined);
+      }).catch(error => { if (active && version === revision) fail(error); });
+    };
     void refresh();
     const events = new EventSource(api + '/events');
-    events.addEventListener('cursor', refresh);
+    events.addEventListener('open', refresh);
+    events.addEventListener('error', clearChannels);
+    events.addEventListener('channels-changed', () => { clearChannels(); void refresh(); });
     events.addEventListener('message', event => setRecent(items => merge(items, [JSON.parse(event.data)])));
     return () => { active = false; events.close(); };
   }, [request, fail]);
@@ -54,8 +83,10 @@ export function Chats({ people, request, fail, clearError }: {
     }
   }
   if (selected && !conversations.has(selected.conversation.key)) conversations.set(selected.conversation.key, selected);
-  const messages = selected ? merge(history, recent.filter(message => message.conversation?.key === selected.conversation.key)) : recent;
-  const available = people.filter(person => person.chat_ready);
+  const channel = channels.find(item => item.id === channelId);
+  const visible = recent.filter(message => message.channel_id === null || channels.some(item => item.id === message.channel_id));
+  const messages = selected ? merge(history, visible.filter(message => message.conversation?.key === selected.conversation.key)) : visible;
+  const available = people.filter(person => person.chat_ready && person.id !== userId);
 
   async function send(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -81,6 +112,15 @@ export function Chats({ people, request, fail, clearError }: {
 
   return <section className="chats"><h2>Чаты</h2>
     <div className="chat-choice">
+      <label htmlFor="chat-channel">Канал</label>
+      <select id="chat-channel" value={channel?.id ?? ''} disabled={sending}
+        onChange={event => { setChannelId(Number(event.target.value) || undefined); setNotice(''); }}>
+        <option value="">Лента и личные беседы</option>
+        {channels.map(item => <option key={item.id} value={item.id}>{item.name}{item.private ? ' · закрытый' : ''}</option>)}
+      </select>
+    </div>
+    {channel ? <ChannelConversation key={channel.id} channel={channel} recent={visible} request={request} fail={fail} clearError={clearError} /> : <>
+    <div className="chat-choice">
       <label htmlFor="chat-conversation">Беседа</label>
       <select id="chat-conversation" value={selected?.conversation.key ?? ''} disabled={sending} onChange={event => {
         setHistory([]); setSelected(conversations.get(event.target.value)); setNotice('');
@@ -90,12 +130,7 @@ export function Chats({ people, request, fail, clearError }: {
       </select>
     </div>
     {ready && !messages.length && <p>Доступных сообщений пока нет.</p>}
-    <ul className="entries" aria-label="Сообщения">{messages.map(message => <li key={message.id}>
-      <strong>{message.sender}</strong>
-      {!selected && message.conversation && <span className="meta">{conversationLabel(message.conversation)}</span>}
-      <p className="content">{message.content}</p>
-      {message.files.map(file => <a key={file} href={`${api}/messages/${message.id}/files/${file}`}>Скачать вложение {file}</a>)}
-    </li>)}</ul>
+    <ChatMessages messages={messages} showConversation={!selected} />
     <form className="panel" key={selected?.conversation.key ?? 'all'} onSubmit={send}>
       {!selected && <fieldset disabled={sending}>
         <legend>Получатели</legend>
@@ -106,6 +141,81 @@ export function Chats({ people, request, fail, clearError }: {
       </fieldset>}
       <label>Сообщение<textarea name="content" maxLength={4000} disabled={sending} required /></label>
       <button disabled={sending || (!selected && !available.length)}>Отправить сообщение</button>
+      {notice && <p role="status">{notice}</p>}
+    </form></>}
+    <ChannelManagement people={people} request={request} fail={fail} />
+  </section>;
+}
+
+function ChannelConversation({ channel, recent, request, fail, clearError }: {
+  channel: Channel; recent: Message[]; request: Request; fail: (error: unknown) => void; clearError: () => void;
+}) {
+  const [topics, setTopics] = useState<string[]>();
+  const [topic, setTopic] = useState<string | null>(null);
+  const [messages, setMessages] = useState<Message[]>([]);
+  const [sending, setSending] = useState(false);
+  const [notice, setNotice] = useState('');
+  const pending = useRef<{ payload: string; key: string }>(null);
+  const path = `/channels/${channel.id}`;
+  const channelMessages = recent.filter(message => message.channel_id === channel.id);
+  const last = channelMessages.at(-1)?.id;
+
+  useEffect(() => {
+    let active = true;
+    void request<string[]>(path + '/topics').then(items => { if (active) setTopics(items); })
+      .catch(error => { if (active) fail(error); });
+    return () => { active = false; };
+  }, [path, last, request, fail]);
+
+  useEffect(() => {
+    if (topic === null) return;
+    let active = true;
+    void request<Message[]>(path + '/messages?' + new URLSearchParams({ topic })).then(data => { if (active) setMessages(data); })
+      .catch(error => { if (active) fail(error); });
+    return () => { active = false; };
+  }, [path, topic, request, fail]);
+
+  async function send(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (sending) return;
+    const form = event.currentTarget;
+    const values = new FormData(form);
+    const destination = topic ?? String(values.get('topic')).trim();
+    if (topic === null && !destination) { setNotice('Укажите название темы.'); return; }
+    const payload = { channelId: channel.id, topic: destination, content: values.get('content') };
+    const serialized = JSON.stringify(payload);
+    if (pending.current?.payload !== serialized) pending.current = { payload: serialized, key: crypto.randomUUID() };
+    setSending(true);
+    setNotice('');
+    clearError();
+    try {
+      await request('/messages', 'POST', payload, pending.current.key);
+      form.reset();
+      pending.current = null;
+      setTopic(destination);
+      setNotice('Сообщение отправлено.');
+    } catch (error) { fail(error); }
+    finally { setSending(false); }
+  }
+
+  const matches = (name: string) => topic !== null && name.toLowerCase() === topic.toLowerCase();
+  const listed = topic !== null && !topics?.some(matches) ? [topic, ...(topics ?? [])] : topics ?? [];
+  const currentTopic = listed.find(matches);
+  const history = topic === null ? [] : merge(messages, channelMessages.filter(message => matches(message.topic)));
+  return <section aria-label={`Канал ${channel.name}`}>
+    <div className="chat-choice">
+      <label htmlFor="chat-topic">Тема</label>
+      <select id="chat-topic" value={currentTopic === undefined ? 'new' : `topic:${currentTopic}`} disabled={sending}
+        onChange={event => { setMessages([]); setTopic(event.target.value === 'new' ? null : event.target.value.slice(6)); setNotice(''); }}>
+        <option value="new">Новая тема</option>
+        {listed.map(name => <option key={name} value={`topic:${name}`}>{name || 'Общий чат'}</option>)}
+      </select>
+    </div>
+    {topic !== null && <ChatMessages messages={history} />}
+    <form className="panel" key={topic ?? 'new'} onSubmit={send}>
+      {topic === null && <label>Название темы<input name="topic" maxLength={60} disabled={sending} required /></label>}
+      <label>Сообщение<textarea name="content" maxLength={4000} disabled={sending} required /></label>
+      <button disabled={sending}>Отправить сообщение</button>
       {notice && <p role="status">{notice}</p>}
     </form>
   </section>;

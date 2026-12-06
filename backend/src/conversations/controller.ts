@@ -5,8 +5,9 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { currentUser, requireTechnician } from '../auth/session.js';
 import { db, transaction } from '../db.js';
 import { download, fields, numberId, text, uuid } from '../http.js';
-import { directRecipients, fileFor, history, individual, messageView, queue, visibleMessage, zulip, type Message } from '../integrations/zulip/client.js';
-import { sendDirect } from './send.js';
+import { directRecipients, fileFor, history, individual, messageView, queue, requireSubscription, subscribedMessages,
+  subscriptions, visibleMessage, zulip, type Message } from '../integrations/zulip/client.js';
+import { sendMessage } from './send.js';
 
 @Controller('api/v1')
 export class ConversationsController {
@@ -14,11 +15,41 @@ export class ConversationsController {
   async people(@Req() request: IncomingMessage) {
     await currentUser(request);
     const { rows } = await db.query(
-      `SELECT u.id, u.display_name, EXISTS (SELECT 1 FROM zulip_identity z
+      `SELECT u.id, u.display_name, u.permission_director AS director, EXISTS (SELECT 1 FROM zulip_identity z
         WHERE z.user_id = u.id AND NOT z.revoke_pending AND z.credential <> '') AS chat_ready
        FROM app_user u WHERE u.active AND NOT u.technician ORDER BY u.display_name, u.id`
     );
     return rows;
+  }
+
+  @Get('channels')
+  async channels(@Req() request: IncomingMessage) {
+    const user = await currentUser(request);
+    const channels = await subscriptions(await individual(user.id));
+    await currentUser(request);
+    return channels.map(({ stream_id, name, invite_only }) => ({ id: stream_id, name, private: invite_only }));
+  }
+
+  @Get('channels/:id/topics')
+  async topics(@Req() request: IncomingMessage, @Param('id') rawId: string) {
+    const id = numberId(rawId);
+    const credential = await individual((await currentUser(request)).id);
+    await requireSubscription(credential, id);
+    const { topics } = await zulip<{ topics: { name: string }[] }>(`users/me/${id}/topics?allow_empty_topic_name=true`, credential);
+    await requireSubscription(credential, id);
+    await currentUser(request);
+    return topics.map(topic => topic.name);
+  }
+
+  @Get('channels/:id/messages')
+  async channelHistory(@Req() request: IncomingMessage, @Param('id') rawId: string, @Query('topic') name?: string) {
+    const id = numberId(rawId);
+    const credential = await individual((await currentUser(request)).id);
+    await requireSubscription(credential, id);
+    const topic = name === undefined || name === '' ? name : text(name, 60).trim();
+    const messages = await history(credential, undefined, undefined, { id, topic });
+    await currentUser(request);
+    return messages.map(messageView);
   }
 
   @Get('messages')
@@ -42,13 +73,21 @@ export class ConversationsController {
   @Post('messages')
   async send(@Req() request: IncomingMessage, @Body() input: unknown, @Headers('idempotency-key') key?: string) {
     const user = await currentUser(request);
-    const body = fields(input, ['recipientId', 'recipientIds', 'replyTo', 'content']);
-    if ([body.recipientId, body.recipientIds, body.replyTo].filter(value => value !== undefined).length !== 1) {
-      throw new BadRequestException('Укажите получателей или сообщение беседы');
+    const body = fields(input, ['recipientId', 'recipientIds', 'replyTo', 'channelId', 'topic', 'content']);
+    if ([body.recipientId, body.recipientIds, body.replyTo, body.channelId].filter(value => value !== undefined).length !== 1 ||
+      (body.channelId === undefined && body.topic !== undefined)) {
+      throw new BadRequestException('Укажите получателей, сообщение беседы или канал');
     }
     const content = text(body.content, 4_000);
     const requestKey = key === undefined ? undefined : uuid(key);
     const credential = await individual(user.id);
+    if (body.channelId !== undefined) {
+      const channelId = numberId(body.channelId);
+      const topic = body.topic === '' ? '' : text(body.topic, 60).trim();
+      await requireSubscription(credential, channelId);
+      await currentUser(request);
+      return sendMessage(user.id, credential, { channelId, topic }, content, requestKey);
+    }
     const recipients = body.replyTo === undefined ? body.recipientIds ?? [body.recipientId]
       : await directRecipients(numberId(body.replyTo), credential);
     if (!Array.isArray(recipients) || !recipients.length || recipients.length > 20) {
@@ -65,7 +104,7 @@ export class ConversationsController {
     const externalIds = rows.map(row => Number(row.external_id)).sort((a, b) => a - b);
     const others = externalIds.filter(id => id !== credential.externalId);
     await currentUser(request);
-    return sendDirect(user.id, credential, others.length ? others : externalIds, content, requestKey);
+    return sendMessage(user.id, credential, others.length ? others : externalIds, content, requestKey);
   }
 
   @Get('messages/:id/files/:index')
@@ -107,22 +146,26 @@ export class ConversationsController {
       }
       while (!response.destroyed) {
         const query = new URLSearchParams({ queue_id: active.queue_id, last_event_id: String(active.last_event_id) });
-        const result = await zulip<{ code?: string; events: { id: number; type: string; message?: Message }[] }>(
+        const result = await zulip<{ code?: string; events: { id: number; type: string; op?: string; message?: Message }[] }>(
           'events?' + query, credential
         );
         if (response.destroyed) break;
         await currentUser(request);
         if (result.code === 'BAD_EVENT_QUEUE_ID') {
           active = await queue(credential);
+          response.write('event: channels-changed\ndata: {}\n\n');
           const messages = await history(credential);
           await currentUser(request);
           for (const message of messages) if (message.id > cursor!) emit(message);
           continue;
         }
-        for (const event of result.events) {
-          active.last_event_id = event.id;
-          if (event.message && event.message.id > cursor!) emit(event.message);
+        if (result.events.some(event => event.type === 'subscription' && (event.op === 'add' || event.op === 'remove'))) {
+          response.write('event: channels-changed\ndata: {}\n\n');
         }
+        const messages = await subscribedMessages(credential, result.events.flatMap(event => event.message ? [event.message] : []));
+        await currentUser(request);
+        for (const message of messages) if (message.id > cursor!) emit(message);
+        active.last_event_id = result.events.at(-1)?.id ?? active.last_event_id;
         response.write(': heartbeat\n\n');
       }
     } catch (error) {

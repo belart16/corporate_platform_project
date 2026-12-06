@@ -6,7 +6,7 @@ import { db, transaction } from '../db.js';
 import { fields, numberId, uuid } from '../http.js';
 import { mailboxReference, readSource } from '../mail/store.js';
 
-const operations = ['mail_read', 'mail_reply', 'mail_assign', 'department_tasks', 'mail_material'] as const;
+const operations = ['mail_read', 'mail_reply', 'mail_assign', 'department_tasks', 'mail_material', 'department_channels'] as const;
 type Operation = typeof operations[number];
 type Scope = { operation: Operation; group_id: string | null; department_id: string | null };
 type Manager = { id: string; director: boolean; scopes: Scope[] };
@@ -84,6 +84,7 @@ export class PermissionsController {
     const data = fields(input, ['userId', 'operation', 'groupId', 'departmentId', 'sourceId', 'attachmentIds']);
     const userId = uuid(data.userId);
     const operation = parseOperation(data.operation);
+    if (operation === 'department_channels') throw new BadRequestException('Управление каналами назначается делегированием');
     const department = operation === 'department_tasks' ? uuid(data.departmentId) : null;
     const group = department === null ? String(numberId(data.groupId)) : null;
     const source = operation === 'mail_material' ? uuid(data.sourceId) : null;
@@ -147,7 +148,7 @@ export class PermissionsController {
     const userId = uuid(data.userId);
     const department = uuid(data.departmentId);
     const operation = parseOperation(data.operation);
-    const group = operation === 'department_tasks' ? null : String(numberId(data.groupId));
+    const group = operation === 'department_tasks' || operation === 'department_channels' ? null : String(numberId(data.groupId));
     if (!group && data.groupId !== undefined) throw new BadRequestException();
     return transaction(async client => {
       const actor = await manager(id, client);

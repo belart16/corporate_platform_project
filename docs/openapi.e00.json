@@ -285,6 +285,98 @@
         }
       }
     },
+    "/api/v1/channels": {
+      "get": {
+        "summary": "Подписки текущего сотрудника на каналы Zulip",
+        "responses": {
+          "200": {"description": "Подписки", "content": {"application/json": {"schema": {"type": "array", "items": {"$ref": "#/components/schemas/ChatChannel"}}}}},
+          "401": {"description": "Требуется активная сессия"},
+          "404": {"description": "Учётная запись Zulip недоступна"},
+          "503": {"description": "Интеграция временно недоступна"}
+        }
+      }
+    },
+    "/api/v1/channels/{id}/topics": {
+      "get": {
+        "summary": "Темы канала, доступного участнику; пустая строка обозначает общий чат",
+        "parameters": [{"$ref": "#/components/parameters/ChatChannelId"}],
+        "responses": {
+          "200": {"description": "Названия тем", "content": {"application/json": {"schema": {"type": "array", "items": {"type": "string"}}}}},
+          "400": {"description": "Неверный запрос"},
+          "401": {"description": "Требуется активная сессия"},
+          "404": {"description": "Канал недоступен"},
+          "503": {"description": "Интеграция временно недоступна"}
+        }
+      }
+    },
+    "/api/v1/channels/{id}/messages": {
+      "get": {
+        "summary": "До 100 последних сообщений канала или выбранной темы",
+        "parameters": [{"$ref": "#/components/parameters/ChatChannelId"},
+          {"name": "topic", "in": "query", "schema": {"type": "string", "maxLength": 60}}],
+        "responses": {
+          "200": {"description": "История", "content": {"application/json": {"schema": {"type": "array", "items": {"$ref": "#/components/schemas/Message"}}}}},
+          "400": {"description": "Неверный запрос"},
+          "401": {"description": "Требуется активная сессия"},
+          "404": {"description": "Канал недоступен"},
+          "503": {"description": "Интеграция временно недоступна"}
+        }
+      }
+    },
+    "/api/v1/channel-management": {
+      "get": {
+        "summary": "Подразделения и каналы в области действующих полномочий",
+        "responses": {
+          "200": {"description": "Область управления", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ChannelManagement"}}}},
+          "401": {"description": "Требуется активная сессия"}
+        }
+      },
+      "post": {
+        "summary": "Создать закрытый канал подразделения без участников",
+        "parameters": [{"$ref": "#/components/parameters/PlatformOrigin"}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "properties": {
+          "departmentId": {"type": "string", "format": "uuid"}, "name": {"type": "string", "minLength": 1, "maxLength": 60}
+        }, "required": ["departmentId", "name"], "additionalProperties": false}}}},
+        "responses": {
+          "201": {"description": "Канал создан", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ChatId"}}}},
+          "400": {"description": "Неверный запрос или имя уже занято в Zulip"},
+          "401": {"description": "Требуется активная сессия"},
+          "403": {"description": "Управление каналами подразделения запрещено"},
+          "503": {"description": "Интеграция временно недоступна"}
+        }
+      }
+    },
+    "/api/v1/channel-management/{id}/members": {
+      "get": {
+        "summary": "Участники канала в области действующих полномочий",
+        "parameters": [{"$ref": "#/components/parameters/ChatChannelId"}],
+        "responses": {
+          "200": {"description": "Текущий состав", "content": {"application/json": {"schema": {"type": "array", "items": {
+            "type": "object", "properties": {"id": {"type": "string", "format": "uuid"}, "display_name": {"type": "string"}, "director": {"type": "boolean"}},
+            "required": ["id", "display_name", "director"], "additionalProperties": false
+          }}}}},
+          "400": {"description": "Неверный запрос"},
+          "401": {"description": "Требуется активная сессия"},
+          "404": {"description": "Канал недоступен"},
+          "503": {"description": "Интеграция временно недоступна"}
+        }
+      },
+      "post": {
+        "summary": "Добавить или исключить конкретного сотрудника",
+        "parameters": [{"$ref": "#/components/parameters/ChatChannelId"}, {"$ref": "#/components/parameters/PlatformOrigin"}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "properties": {
+          "userId": {"type": "string", "format": "uuid"}, "subscribed": {"type": "boolean"}
+        }, "required": ["userId", "subscribed"], "additionalProperties": false}}}},
+        "responses": {
+          "201": {"description": "Состав обновлён", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Status"}}}},
+          "400": {"description": "Неверный запрос"},
+          "401": {"description": "Требуется активная сессия"},
+          "403": {"description": "Изменять членство директора может только директор"},
+          "404": {"description": "Канал или сотрудник недоступен"},
+          "503": {"description": "Интеграция временно недоступна"}
+        }
+      }
+    },
     "/api/v1/messages": {
       "get": {
         "summary": "История и поиск по доступным сообщениям",
@@ -356,7 +448,7 @@
         }
       },
       "post": {
-        "summary": "Отправить личное или групповое сообщение",
+        "summary": "Отправить личное сообщение, групповое сообщение или сообщение в тему канала",
         "parameters": [
           {
             "name": "Origin",
@@ -585,7 +677,7 @@
         "summary": "Чатовые события текущей сессии",
         "responses": {
           "200": {
-            "description": "Запрос выполнен",
+            "description": "SSE. message содержит сообщение, cursor задаёт начальную позицию, channels-changed требует обновить список подписок и историю каналов.",
             "content": {
               "text/event-stream": {
                 "schema": {
@@ -1860,6 +1952,10 @@
     }
   },
   "components": {
+    "parameters": {
+      "ChatChannelId": {"name": "id", "in": "path", "required": true, "schema": {"type": "integer", "minimum": 1}},
+      "PlatformOrigin": {"name": "Origin", "in": "header", "required": true, "schema": {"type": "string"}}
+    },
     "securitySchemes": {
       "session": {
         "type": "apiKey",
@@ -2056,6 +2152,7 @@
           "display_name": {
             "type": "string"
           },
+          "director": {"type": "boolean"},
           "chat_ready": {
             "type": "boolean"
           }
@@ -2063,6 +2160,7 @@
         "required": [
           "id",
           "display_name",
+          "director",
           "chat_ready"
         ],
         "additionalProperties": false
@@ -2096,21 +2194,21 @@
           "userId": {"type": "string", "format": "uuid"},
           "operation": {
             "type": "string",
-            "enum": ["mail_read", "mail_reply", "mail_assign", "department_tasks", "mail_material"]
+            "enum": ["mail_read", "mail_reply", "mail_assign", "department_tasks", "mail_material", "department_channels"]
           },
           "departmentId": {"type": "string", "format": "uuid"},
           "groupId": {"type": "string", "pattern": "^[0-9]+$"}
         },
         "required": ["userId", "operation", "departmentId"],
         "additionalProperties": false,
-        "description": "Для делегирования почтовой операции требуется groupId."
+        "description": "Для делегирования почтовой операции требуется groupId. Для department_channels указывается только подразделение."
       },
       "PermissionScope": {
         "type": "object",
         "properties": {
           "operation": {
             "type": "string",
-            "enum": ["mail_read", "mail_reply", "mail_assign", "department_tasks", "mail_material"]
+            "enum": ["mail_read", "mail_reply", "mail_assign", "department_tasks", "mail_material", "department_channels"]
           },
           "department_id": {"type": "string", "format": "uuid"},
           "group_id": {"type":["string", "null"],"pattern": "^[0-9]+$"}
@@ -2168,7 +2266,7 @@
           "user_id": {"type": "string", "format": "uuid"},
           "operation": {
             "type": "string",
-            "enum": ["mail_read", "mail_reply", "mail_assign", "department_tasks", "mail_material"]
+            "enum": ["mail_read", "mail_reply", "mail_assign", "department_tasks", "mail_material", "department_channels"]
           },
           "recipient_name": {"type": "string"},
           "group_id": {"type":["string", "null"],"pattern": "^[0-9]+$"},
@@ -2324,6 +2422,24 @@
         ],
         "additionalProperties": false
       },
+      "ChatChannel": {
+        "type": "object",
+        "properties": {"id": {"type": "integer", "minimum": 1}, "name": {"type": "string"}, "private": {"type": "boolean"}},
+        "required": ["id", "name", "private"],
+        "additionalProperties": false
+      },
+      "ChannelManagement": {
+        "type": "object",
+        "properties": {
+          "director": {"type": "boolean"},
+          "departments": {"type": "array", "items": {"$ref": "#/components/schemas/Department"}},
+          "channels": {"type": "array", "items": {"type": "object", "properties": {
+            "id": {"type": "integer", "minimum": 1}, "name": {"type": "string"}, "department_id": {"type": "string", "format": "uuid"}
+          }, "required": ["id", "name", "department_id"], "additionalProperties": false}}
+        },
+        "required": ["director", "departments", "channels"],
+        "additionalProperties": false
+      },
       "Message": {
         "type": "object",
         "properties": {
@@ -2338,6 +2454,7 @@
           "sender": {
             "type": "string"
           },
+          "channel_id": {"type": ["integer", "null"], "minimum": 1},
           "topic": {
             "type": "string"
           },
@@ -2365,6 +2482,7 @@
           "id",
           "sender_id",
           "sender",
+          "channel_id",
           "topic",
           "content",
           "files",
@@ -2384,6 +2502,8 @@
             "items": { "type": "string", "format": "uuid" }
           },
           "replyTo": { "type": "integer", "minimum": 1 },
+          "channelId": {"type": "integer", "minimum": 1},
+          "topic": {"type": "string", "maxLength": 60},
           "content": {
             "type": "string",
             "maxLength": 4000
@@ -2392,7 +2512,8 @@
         "required": [
           "content"
         ],
-        "oneOf": [{ "required": ["recipientId"] }, { "required": ["recipientIds"] }, { "required": ["replyTo"] }],
+        "oneOf": [{"required": ["recipientId"]}, {"required": ["recipientIds"]}, {"required": ["replyTo"]}, {"required": ["channelId", "topic"]}],
+        "dependentRequired": {"topic": ["channelId"], "channelId": ["topic"]},
         "additionalProperties": false
       },
       "MailSummary": {

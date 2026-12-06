@@ -9,3 +9,4 @@
 - [ADR-008. Сотрудники и жизненный цикл доступа к Zulip](ADR-008-e01-staff-lifecycle.md)
 - [ADR-009. Выдача и делегирование бизнес-прав](ADR-009-e01-permission-delegation.md)
 - [ADR-010. Личные и групповые беседы Zulip](ADR-010-e02-direct-messages.md)
+- [ADR-011. Закрытые каналы подразделений и темы Zulip](ADR-011-e02-department-channels.md)

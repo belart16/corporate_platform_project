@@ -1,0 +1,209 @@
+import { expect, test, type Browser, type Page } from '@playwright/test';
+import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { setTimeout } from 'node:timers/promises';
+import { parseEnv } from 'node:util';
+
+test.use({ actionTimeout: 10_000 });
+
+const management = '/api/v1/channel-management';
+const permissions = '/api/v1/permissions';
+const env = () => parseEnv(readFileSync('.env.integration', 'utf8'));
+
+async function login(browser: Browser, origin: string, localPart: string, fixture: string) {
+  const context = await browser.newContext({ baseURL: origin, extraHTTPHeaders: { Origin: origin } });
+  const api = context.request;
+  const data = { email: `${localPart}@example.test`, password: env()[`E00_PERSON_${fixture}_PASSWORD`] };
+  let response = await api.post('/api/v1/auth/login', { data });
+  if (response.status() === 429) {
+    // The local suite shares one backend address and its one-minute login limit.
+    await response.dispose();
+    await setTimeout(60_000);
+    response = await api.post('/api/v1/auth/login', { data });
+  }
+  expect(response.status()).toBe(201);
+  return { context, api, id: (await response.json()).id as string };
+}
+
+function nativeUpload(userId: string) {
+  const compose = ['--context', 'desktop-linux', 'compose', '-p', 'corp-e00', '--env-file', '.env',
+    '--env-file', '.env.integration', '--env-file', '.env.runtime', '-f', 'compose.yaml', '-f', 'compose.real.yaml'];
+  return execFileSync('docker', [...compose, 'exec', '-T', 'worker', 'node', '--input-type=module', '-e', `
+    import { readFileSync } from 'node:fs';
+    import { db } from './backend/dist/db.js';
+    import { individual, zulip } from './backend/dist/integrations/zulip/client.js';
+    try {
+      const body = new FormData();
+      body.append('file', new Blob(['Synthetic channel attachment']), 'us006.txt');
+      const uploaded = await zulip('user_uploads', await individual(readFileSync(0, 'utf8')), { method: 'POST', body });
+      console.log(uploaded.uri);
+    } finally { await db.end(); }
+  `], { input: userId, encoding: 'utf8', timeout: 25_000 }).trim();
+}
+
+async function replay(page: Page, after: number, sentinel: number) {
+  return page.evaluate(async ({ after, sentinel }) => {
+    const response = await fetch('/api/v1/events', {
+      headers: { 'Last-Event-ID': String(after) }, signal: AbortSignal.timeout(10_000)
+    });
+    if (!response.ok || !response.body) throw new Error('Поток событий недоступен');
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let text = '';
+    try {
+      while (!text.includes(`id: ${sentinel}\nevent: message`)) {
+        const { done, value } = await reader.read();
+        if (done) throw new Error('Контрольное событие не получено');
+        text += decoder.decode(value, { stream: true });
+      }
+      return [...text.matchAll(/^id: (\d+)\nevent: message$/gm)].map(match => Number(match[1]));
+    } finally { await reader.cancel(); }
+  }, { after, sentinel });
+}
+
+test('US-006 управление закрытым каналом, темы и немедленный отзыв доступа', async ({ browser, baseURL }) => {
+  const site = new URL(baseURL!);
+  test.skip(site.protocol !== 'http:' || site.port !== (process.env.PLATFORM_PORT ?? '15173') ||
+    !['localhost', '127.0.0.1'].includes(site.hostname), 'Требуется синтетический контур corp-e00.');
+  const director = await login(browser, site.origin, 'director', 'DIRECTOR');
+  const tech = await login(browser, site.origin, 'technician', 'TECH');
+  const a = await login(browser, site.origin, 'person-a', 'A');
+  const b = await login(browser, site.origin, 'person-b', 'B');
+  const c = await login(browser, site.origin, 'person-c', 'C');
+  const suffix = randomUUID().slice(0, 8);
+  const name = 'T-003 US-006 ' + suffix;
+  const topic = 'Поставка ' + suffix;
+  const message = 'Проверка канала ' + suffix;
+  const hidden = 'Сообщение после исключения ' + suffix;
+  let delegation: string | undefined;
+  try {
+    const departments = await Promise.all(['Отдел US-006 ', 'Чужой отдел US-006 '].map(async prefix => {
+      const created = await tech.api.post('/api/v1/admin/departments', { data: { name: prefix + suffix } });
+      expect(created.status()).toBe(201);
+      return await created.json() as { id: string; name: string };
+    }));
+    const [department, other] = departments;
+    const channelInput = { name, departmentId: department.id };
+    const scope = { userId: a.id, departmentId: department.id, operation: 'department_channels' };
+    expect((await tech.api.post('/api/v1/admin/employees', { data: { display_name: 'Тест служебного адреса',
+      email: 'channel-steward@example.test', password: randomUUID(), department_id: department.id, role: 'employee' } })).status()).toBe(400);
+    expect((await a.api.post(management, { data: channelInput })).status()).toBe(403);
+    expect((await tech.api.post(management, { data: channelInput })).status()).toBe(403);
+    expect((await a.api.post(permissions + '/delegations', { data: scope })).status()).toBe(403);
+
+    const directorPage = await director.context.newPage();
+    await directorPage.goto('/');
+    await directorPage.getByRole('button', { name: 'Права доступа' }).click();
+    await directorPage.getByLabel('Сотрудник').selectOption(a.id);
+    await directorPage.getByRole('button', { name: 'Делегировать выдачу прав' }).click();
+    await directorPage.getByLabel('Операция').selectOption('department_channels');
+    await directorPage.getByLabel('Подразделение получателей').selectOption(department.id);
+    const grant = directorPage.waitForResponse(item => item.url().endsWith(permissions + '/delegations') && item.request().method() === 'POST');
+    await directorPage.getByRole('button', { name: 'Сохранить полномочие' }).click();
+    const granted = await grant;
+    expect(granted.status()).toBe(201);
+    delegation = (await granted.json()).id;
+    expect((await a.api.post(management, { data: { ...channelInput, departmentId: other.id } })).status()).toBe(403);
+
+    const aPage = await a.context.newPage();
+    const bPage = await b.context.newPage();
+    const cPage = await c.context.newPage();
+    await Promise.all([aPage.goto('/'), bPage.goto('/'), cPage.goto('/')]);
+    await aPage.getByText('Управление каналами', { exact: true }).click();
+    await aPage.getByLabel('Подразделение', { exact: true }).selectOption(department.id);
+    await aPage.getByLabel('Название канала').fill(name);
+    const create = aPage.waitForResponse(item => item.url().endsWith(management) && item.request().method() === 'POST');
+    await aPage.getByRole('button', { name: 'Создать закрытый канал' }).click();
+    const created = await create;
+    expect(created.status()).toBe(201);
+    const { id } = await created.json() as { id: number };
+    const members = `${management}/${id}/members`;
+    const channelPath = `/api/v1/channels/${id}`;
+    const selectChannel = (page: Page) => page.getByLabel('Канал', { exact: true }).selectOption(String(id));
+    const listed = async (api: typeof a.api) => (await (await api.get('/api/v1/channels')).json()).map((channel: { id: number }) => channel.id);
+    expect(await (await a.api.get(members)).json()).toEqual([]);
+    expect(await listed(a.api)).not.toContain(id);
+    expect(await listed(director.api)).not.toContain(id);
+    expect((await director.api.get(members)).status()).toBe(200);
+    expect((await director.api.get(channelPath + '/topics')).status()).toBe(404);
+    expect((await c.api.get(members)).status()).toBe(404);
+    expect((await a.api.post(members, { data: { userId: director.id, subscribed: true } })).status()).toBe(403);
+    for (const user of [a, b]) {
+      await aPage.getByLabel('Добавить сотрудника').selectOption(user.id);
+      await aPage.getByRole('button', { name: 'Добавить участника' }).click();
+      await expect(aPage.getByRole('button', { name: `Исключить ${user === a ? 'Назначающий' : 'Исполнитель'}` })).toBeVisible();
+    }
+    expect(await listed(c.api)).not.toContain(id);
+    await expect(cPage.getByRole('option', { name: name + ' · закрытый' })).toHaveCount(0);
+    await selectChannel(aPage);
+    await selectChannel(bPage);
+    await aPage.getByLabel('Название темы').fill(topic);
+    await aPage.getByLabel('Сообщение', { exact: true }).fill(message);
+    await aPage.getByRole('button', { name: 'Отправить сообщение' }).click();
+    await expect(aPage.getByText(message, { exact: true })).toBeVisible();
+    await bPage.getByLabel('Тема').selectOption({ label: topic });
+    await expect(bPage.getByText(message, { exact: true })).toBeVisible();
+    await bPage.reload();
+    await selectChannel(bPage);
+    await bPage.getByLabel('Тема').selectOption({ label: topic });
+    await expect(bPage.getByText(message, { exact: true })).toBeVisible();
+    await bPage.getByLabel('Сообщение', { exact: true }).fill('Ответ в теме ' + suffix);
+    await bPage.getByRole('button', { name: 'Отправить сообщение' }).click();
+    await expect(aPage.getByText('Ответ в теме ' + suffix, { exact: true })).toBeVisible();
+    const unrelated = 'Другая тема ' + suffix;
+    expect((await a.api.post('/api/v1/messages', { data: { channelId: id, topic: unrelated, content: unrelated } })).status()).toBe(201);
+    await expect(bPage.getByRole('option', { name: unrelated })).toHaveCount(1);
+    await expect(bPage.getByRole('list', { name: 'Сообщения' }).getByText(unrelated, { exact: true })).toHaveCount(0);
+    expect((await (await b.api.get(channelPath + '/messages?' + new URLSearchParams({ topic }))).json())
+      .map((item: { topic: string }) => item.topic)).toEqual([topic, topic]);
+
+    const attachment = nativeUpload(a.id);
+    expect(attachment).toMatch(/^\/user_uploads\//);
+    const data = { channelId: id, topic, content: `Материалы ${suffix} [us006.txt](${attachment})` };
+    const headers = { 'Idempotency-Key': randomUUID() };
+    const sent = await a.api.post('/api/v1/messages', { headers, data });
+    expect(sent.status()).toBe(201);
+    const { id: fileMessage } = await sent.json();
+    expect(await (await a.api.post('/api/v1/messages', { headers, data })).json()).toEqual({ id: fileMessage });
+    expect((await a.api.post('/api/v1/messages', { headers, data: { ...data, topic: unrelated } })).status()).toBe(409);
+    const detail = `/api/v1/messages/${fileMessage}`;
+    expect(await (await b.api.get(detail + '/files/1')).text()).toBe('Synthetic channel attachment');
+    expect((await c.api.get(detail + '/files/1')).status()).toBe(404);
+    await expect(bPage.getByRole('link', { name: 'Скачать вложение 1' })).toBeVisible();
+
+    await aPage.getByRole('button', { name: 'Исключить Исполнитель' }).click();
+    await expect(aPage.getByRole('button', { name: 'Исключить Исполнитель' })).toHaveCount(0);
+    await expect(bPage.getByRole('option', { name: name + ' · закрытый' })).toHaveCount(0);
+    await expect(bPage.getByText(message, { exact: true })).toHaveCount(0);
+    expect(await listed(b.api)).not.toContain(id);
+    for (const observer of [b, c]) {
+      for (const path of [channelPath + '/topics', channelPath + '/messages', detail, detail + '/files/1']) {
+        expect((await observer.api.get(path)).status()).toBe(404);
+      }
+      expect((await observer.api.post('/api/v1/messages', { data: { channelId: id, topic, content: 'Проверка отказа' } })).status()).toBe(404);
+      expect(await (await observer.api.get('/api/v1/messages?q=' + suffix)).json()).toEqual([]);
+    }
+    const later = await a.api.post('/api/v1/messages', { data: { channelId: id, topic, content: hidden } });
+    expect(later.status()).toBe(201);
+    const { id: laterId } = await later.json();
+    const direct = await a.api.post('/api/v1/messages', { data: { recipientId: b.id, content: 'Контроль SSE ' + suffix } });
+    expect(direct.status()).toBe(201);
+    const { id: sentinel } = await direct.json();
+    const events = await replay(bPage, fileMessage - 1, sentinel);
+    expect(events).toContain(sentinel);
+    expect(events).not.toContain(fileMessage);
+    expect(events).not.toContain(laterId);
+    await expect(bPage.getByText(hidden, { exact: true })).toHaveCount(0);
+
+    expect((await director.api.post(`${permissions}/delegations/${delegation}/revoke`)).status()).toBe(201);
+    delegation = undefined;
+    expect((await a.api.post(members, { data: { userId: b.id, subscribed: true } })).status()).toBe(404);
+    expect((await a.api.get(channelPath + '/topics')).status()).toBe(200);
+    expect((await director.api.get(members)).status()).toBe(200);
+    expect((await director.api.get(channelPath + '/topics')).status()).toBe(404);
+  } finally {
+    if (delegation) await director.api.post(`${permissions}/delegations/${delegation}/revoke`);
+    await Promise.all([director, tech, a, b, c].map(user => user.context.close()));
+  }
+});

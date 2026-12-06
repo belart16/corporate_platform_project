@@ -3,6 +3,7 @@ import { text } from 'node:stream/consumers';
 import { hashPassword } from './auth/crypto.js';
 import { db, migrate } from './db.js';
 import { history, individual, provision, provisioner, zulip, zulipUserPassword } from './integrations/zulip/client.js';
+import { prepareChannelSteward } from './integrations/zulip/channel-steward.js';
 import { ensureDirector } from './staff/director.js';
 
 const fixture = JSON.parse(await text(process.stdin)) as { passwords: Record<string, string>; groups: Record<string, number> };
@@ -12,6 +13,7 @@ try {
     await db.query('INSERT INTO mailbox (address, group_id) VALUES ($1, $2) ON CONFLICT DO NOTHING', [address, group]);
   }
   await ensureDirector(fixture.passwords.DIRECTOR);
+  await prepareChannelSteward();
   const users = [
     { key: 'A', email: 'person-a@example.test', name: 'Назначающий', technician: false },
     { key: 'B', email: 'person-b@example.test', name: 'Исполнитель', technician: false },

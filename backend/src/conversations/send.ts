@@ -3,14 +3,16 @@ import { createHash } from 'node:crypto';
 import { db } from '../db.js';
 import { zulip } from '../integrations/zulip/client.js';
 
-export async function sendDirect(userId: string, credential: { email: string; key: string },
-  recipientIds: number[], content: string, key?: string) {
+export async function sendMessage(userId: string, credential: { email: string; key: string },
+  target: number[] | { channelId: number; topic: string }, content: string, key?: string) {
+  const destination: Record<string, string> = Array.isArray(target) ? { type: 'direct', to: JSON.stringify(target), content }
+    : { type: 'channel', to: String(target.channelId), topic: target.topic, content };
   const send = () => zulip<{ id: number }>('messages', credential, {
-    method: 'POST', body: new URLSearchParams({ type: 'direct', to: JSON.stringify(recipientIds), content })
+    method: 'POST', body: new URLSearchParams(destination)
   });
   if (!key) return { id: (await send()).id };
 
-  const digest = createHash('sha256').update(JSON.stringify([recipientIds, content])).digest('hex');
+  const digest = createHash('sha256').update(JSON.stringify([target, content])).digest('hex');
   const reserved = await db.query(`INSERT INTO chat_send (user_id, request_key, request_hash) VALUES ($1, $2, $3)
     ON CONFLICT DO NOTHING`, [userId, key, digest]);
   if (!reserved.rowCount) {

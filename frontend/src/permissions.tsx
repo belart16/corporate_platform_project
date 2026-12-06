@@ -2,7 +2,8 @@ import { useCallback, useEffect, useState, type FormEvent } from 'react';
 
 const labels = {
   mail_read: 'Чтение ящика', mail_reply: 'Ответ из ящика', mail_assign: 'Назначение поручений из ящика',
-  department_tasks: 'Просмотр поручений отдела', mail_material: 'Статья и выбранные файлы'
+  department_tasks: 'Просмотр поручений отдела', mail_material: 'Статья и выбранные файлы',
+  department_channels: 'Управление каналами отдела'
 };
 type Operation = keyof typeof labels;
 type Person = { id: string; display_name: string; email: string; department_id: string | null; staff_role: string | null; active: boolean };
@@ -43,6 +44,7 @@ export function Permissions({ request, fail }: { request: Request; fail: (error:
   const relevantScopes = catalog?.scopes.filter(scope => scope.department_id === employee?.department_id) ?? [];
   const operations = (Object.keys(labels) as Operation[]).filter(operation =>
     (catalog?.director || relevantScopes.some(scope => scope.operation === operation)) &&
+    (operation !== 'department_channels' || mode === 'delegation') &&
     (operation !== 'department_tasks' || mode === 'delegation' || employee?.staff_role === 'head'));
 
   function records(items: Assignment[], delegation: boolean) {
@@ -111,7 +113,7 @@ function PermissionForm({ mode, catalog, scopes, employee, operations, request, 
   const [files, setFiles] = useState<Attachment[]>();
   const [department, setDepartment] = useState('');
   const material = mode === 'grant' && operation === 'mail_material';
-  const departmentOperation = operation === 'department_tasks';
+  const departmentOperation = operation === 'department_tasks' || operation === 'department_channels';
   const groups = catalog.mailboxes.filter(box => catalog.director || scopes.some(scope =>
     scope.operation === operation && scope.group_id === box.group_id));
   const selectedGroup = groups.find(box => box.group_id === group) ?? groups[0];

@@ -4,7 +4,7 @@
 
 ## С чего начать
 
-[Функциональный срез E00 принят](docs/test-cases/E00-acceptance.md#результат-ручной-приёмки-04122026). [Этап E01 «Пользователи, роли и структура»](docs/plans/E01-identity.md) принят и закрыт после [приёмки US-004](docs/plans/E01-identity.md#us-004-результат-приёмки). В [этапе E02 «Корпоративный мессенджер»](docs/plans/E02-chat.md) [US-005 «Личное и групповое общение»](docs/plans/E02-chat.md#us-005-результат-приёмки) принята и закрыта. Следующая задача — US-006 «Каналы подразделений и темы».
+[Функциональный срез E00 принят](docs/test-cases/E00-acceptance.md#результат-ручной-приёмки-04122026). [Этап E01 «Пользователи, роли и структура»](docs/plans/E01-identity.md) принят и закрыт после [приёмки US-004](docs/plans/E01-identity.md#us-004-результат-приёмки). В [этапе E02 «Корпоративный мессенджер»](docs/plans/E02-chat.md) [US-005 «Личное и групповое общение»](docs/plans/E02-chat.md#us-005-результат-приёмки) принята и закрыта. [US-006 «Каналы подразделений и темы»](docs/plans/E02-chat.md#us-006-проверка-владельцем) реализована и ожидает ручной приёмки.
 
 ### Системные требования для локальной разработки
 
@@ -101,6 +101,15 @@ npm.cmd run test:real -- --output=test-results/us003-targeted --grep US-003
 pwsh -NoProfile -File infra/check-replies.ps1 -ExpectedFile test-results/expected-us003-replies.json
 ```
 
+Для US-006 служебная учётная запись управления каналами создаётся при первичной подготовке полного контура. Если обновляете действующий стенд, после сборки нового образа `worker` достаточно один раз выполнить локальную подготовку через Compose. Повторный запуск проверяет уже подготовленную запись.
+
+```powershell
+docker --context desktop-linux compose -p corp-e00 --env-file .env --env-file .env.integration --env-file .env.runtime -f compose.yaml -f compose.real.yaml run --rm --no-deps -T worker node --input-type=module -e 'import { prepareChannelSteward } from "./backend/dist/integrations/zulip/channel-steward.js"; await prepareChannelSteward();'
+npm.cmd run test:real -- --grep US-006
+```
+
+Для проверки отдельной сборки на 15177 задайте `$env:E00_ORIGIN='http://localhost:15177'` и `$env:PLATFORM_PORT='15177'` перед запуском Playwright. [Сценарий приёмки каналов](docs/plans/E02-chat.md#us-006-проверка-владельцем).
+
 ## Структура проекта
 
 | Путь | Что здесь хранится |
@@ -115,7 +124,7 @@ pwsh -NoProfile -File infra/check-replies.ps1 -ExpectedFile test-results/expecte
 | `backend/` | NestJS, миграции PostgreSQL, интеграции Zulip и Zammad, фоновый процесс в `src/worker/`. |
 | `infra/` | Сценарии PowerShell, конфигурации локальных сервисов и подготовка синтетических данных. |
 | `tests/e2e/` | Сквозные сценарии Playwright. Тесты отдельных модулей живут рядом с кодом или в тестовой папке приложения. |
-| [docs/openapi.e00.json](docs/openapi.e00.json) | Контракт среза E00, общего входа, подразделений и управления сотрудниками. |
+| [docs/openapi.e00.json](docs/openapi.e00.json) | Контракт HTTP API платформы. |
 | [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) | Реестр фактически подключённых компонентов и заимствований. |
 
 При расхождениях в требованиях к MVP действует спецификация. По итогам эксперимента план ссылается на доказательство в журнале, а утверждённые изменения архитектуры фиксируются в ADR.

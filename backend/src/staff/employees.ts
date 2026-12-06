@@ -5,6 +5,7 @@ import { hashPassword } from '../auth/crypto.js';
 import { requireTechnician } from '../auth/session.js';
 import { db, transaction } from '../db.js';
 import { fields, text, uuid } from '../http.js';
+import { channelStewardEmail } from '../integrations/zulip/channel-steward.js';
 
 const employeeFields = ['display_name', 'department_id', 'role'];
 const employeeView = `SELECT u.id, u.display_name, u.email, u.department_id, u.staff_role AS role, u.active,
@@ -42,6 +43,7 @@ export class EmployeesController {
     const data = fields(body, [...employeeFields, 'email', 'password']);
     const [name, department, role] = assignment(data);
     const email = text(data.email, 254).trim().toLowerCase();
+    if (email === channelStewardEmail) throw new BadRequestException('Адрес зарезервирован для управления каналами');
     const localLength = email.indexOf('@');
     if (localLength > 64 || !/^[a-z0-9][a-z0-9_+-]*(\.[a-z0-9_+-]+)*@example\.test$/.test(email)) {
       throw new BadRequestException('Укажите корректный тестовый адрес example.test');

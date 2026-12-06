@@ -3,6 +3,7 @@ import {
 } from '@nestjs/common';
 import { createHash, randomBytes } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { PoolClient } from 'pg';
 import { db, transaction } from '../db.js';
 import { fields, requestOrigin, text } from '../http.js';
 import { verifyPassword } from './crypto.js';
@@ -36,11 +37,11 @@ export function requireOrigin(request: IncomingMessage) {
   throw new ForbiddenException('Недопустимый источник запроса');
 }
 
-export async function currentUser(request: IncomingMessage): Promise<SessionUser> {
+export async function currentUser(request: IncomingMessage, sql: typeof db | PoolClient = db): Promise<SessionUser> {
   if (request.method !== 'GET' && request.method !== 'HEAD') requireOrigin(request);
   const value = token(request);
   if (!/^[0-9a-f]{64}$/.test(value)) throw new UnauthorizedException('Войдите в платформу');
-  const { rows } = await db.query<SessionUser>(
+  const { rows } = await sql.query<SessionUser>(
     `SELECT u.id, u.email, u.display_name, u.technician, u.permission_director, s.expires_at AS session_expires_at
      FROM app_session s JOIN app_user u ON u.id = s.user_id
      WHERE s.token_hash = $1 AND s.expires_at > now() AND u.active`, [hash(value)]
