@@ -297,6 +297,12 @@
               "type": "string"
             },
             "description": "Поисковый запрос"
+          },
+          {
+            "name": "conversation",
+            "in": "query",
+            "schema": { "type": "integer", "minimum": 1 },
+            "description": "Идентификатор доступного сообщения личной или групповой беседы"
           }
         ],
         "responses": {
@@ -346,7 +352,7 @@
         }
       },
       "post": {
-        "summary": "Отправить личное сообщение",
+        "summary": "Отправить личное или групповое сообщение",
         "parameters": [
           {
             "name": "Origin",
@@ -356,6 +362,12 @@
               "type": "string"
             },
             "description": "Origin платформы"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "schema": { "type": "string", "format": "uuid" },
+            "description": "Ключ повтора одного намерения отправки"
           }
         ],
         "requestBody": {
@@ -418,6 +430,9 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "Ключ использован с другими данными или отправка ещё не подтверждена"
           },
           "503": {
             "description": "Зависимость недоступна",
@@ -2036,11 +2051,15 @@
           },
           "display_name": {
             "type": "string"
+          },
+          "chat_ready": {
+            "type": "boolean"
           }
         },
         "required": [
           "id",
-          "display_name"
+          "display_name",
+          "chat_ready"
         ],
         "additionalProperties": false
       },
@@ -2327,6 +2346,15 @@
               "type": "integer",
               "minimum": 1
             }
+          },
+          "conversation": {
+            "type": ["object", "null"],
+            "properties": {
+              "key": { "type": "string" },
+              "participants": { "type": "array", "items": { "type": "string" } }
+            },
+            "required": ["key", "participants"],
+            "additionalProperties": false
           }
         },
         "required": [
@@ -2335,7 +2363,8 @@
           "sender",
           "topic",
           "content",
-          "files"
+          "files",
+          "conversation"
         ],
         "additionalProperties": false
       },
@@ -2346,15 +2375,20 @@
             "type": "string",
             "format": "uuid"
           },
+          "recipientIds": {
+            "type": "array", "minItems": 1, "maxItems": 20, "uniqueItems": true,
+            "items": { "type": "string", "format": "uuid" }
+          },
+          "replyTo": { "type": "integer", "minimum": 1 },
           "content": {
             "type": "string",
             "maxLength": 4000
           }
         },
         "required": [
-          "recipientId",
           "content"
         ],
+        "oneOf": [{ "required": ["recipientId"] }, { "required": ["recipientIds"] }, { "required": ["replyTo"] }],
         "additionalProperties": false
       },
       "MailSummary": {

@@ -250,7 +250,7 @@ async function replayMessageIds(page: Page, cursor: number, lastMessage: number)
   }, { cursor, lastMessage });
 }
 
-test('EN-002 / US-004 чат использует отдельные личности Zulip', async ({ browser, baseURL }) => {
+test('EN-002 / US-004 / US-005 чат использует отдельные личности Zulip', async ({ browser, baseURL }) => {
   const a = await login(browser, 'A', baseURL!);
   const b = await login(browser, 'B', baseURL!);
   const c = await login(browser, 'C', baseURL!);
@@ -304,6 +304,63 @@ test('EN-002 / US-004 чат использует отдельные лично�
     } finally {
       await cPage.close();
     }
+  });
+  await test.step('US-005 личное сообщение и группа сохраняются отдельно и доступны своим участникам', async () => {
+    const directory = await (await a.api.get('/api/v1/people')).json() as { id: string; display_name: string }[];
+    const director = directory.find(person => person.display_name === 'Директор');
+    if (!director) throw new Error('В синтетическом контуре нужна учётная запись директора.');
+    const aPage = await a.context.newPage();
+    const text = 'Синтетическая групповая беседа ' + randomUUID();
+    await aPage.goto('/');
+    const executor = aPage.getByRole('checkbox', { name: 'Исполнитель', exact: true });
+    await expect(executor).toBeVisible();
+    await executor.check();
+    await aPage.getByRole('checkbox', { name: 'Директор', exact: true }).check();
+    await aPage.getByLabel('Сообщение', { exact: true }).fill(text);
+    const sent = aPage.waitForResponse(response => response.url().endsWith('/api/v1/messages') && response.request().method() === 'POST');
+    await aPage.getByRole('button', { name: 'Отправить сообщение' }).click();
+    const result = await sent;
+    expect(result.status()).toBe(201);
+    const { id: groupMessage } = await result.json();
+    await expect(bPage.getByText(text, { exact: true })).toBeVisible();
+    expect((await c.api.get(`/api/v1/messages/${groupMessage}`)).status()).toBe(404);
+    expect((await c.api.get(`/api/v1/messages?conversation=${groupMessage}`)).status()).toBe(404);
+    expect((await c.api.post('/api/v1/messages', { data: { replyTo: groupMessage, content: 'Чужая беседа' } })).status()).toBe(404);
+    const group = await b.api.get(`/api/v1/messages?conversation=${groupMessage}`);
+    expect(group.status()).toBe(200);
+    expect(await group.json()).toEqual(expect.arrayContaining([expect.objectContaining({ id: groupMessage, content: text,
+      conversation: expect.objectContaining({ participants: expect.arrayContaining(['Назначающий', 'Исполнитель', 'Директор']) })
+    })]));
+    await bPage.setViewportSize({ width: 390, height: 844 });
+    const picker = bPage.getByRole('combobox', { name: 'Беседа', exact: true });
+    await expect(picker).toBeVisible();
+    const option = picker.getByRole('option', { name: /Группа.*Директор/ }).first();
+    await expect(option).toBeAttached();
+    await picker.selectOption(await option.getAttribute('value') as string, { timeout: 5000 });
+    await expect(bPage.getByText(text, { exact: true })).toBeVisible();
+    await expect(bPage.getByText(body, { exact: true })).toHaveCount(0);
+    expect(await bPage.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    const reply = 'Ответ в группу ' + randomUUID();
+    const headers = { 'Idempotency-Key': randomUUID() };
+    const data = { replyTo: groupMessage, content: reply };
+    const sentReply = await b.api.post('/api/v1/messages', { headers, data });
+    expect(sentReply.status()).toBe(201);
+    expect(await (await b.api.post('/api/v1/messages', { headers, data })).json()).toEqual(await sentReply.json());
+    expect((await b.api.post('/api/v1/messages', { headers, data: { ...data, content: 'Иной текст' } })).status()).toBe(409);
+    await expect(aPage.getByText(reply, { exact: true })).toBeVisible();
+    await bPage.getByRole('button', { name: 'Выйти', exact: true }).click();
+    await bPage.getByLabel('Тестовая почта').fill('person-b@example.test');
+    await bPage.getByLabel('Пароль').fill(local().E00_PERSON_B_PASSWORD);
+    await bPage.getByRole('button', { name: 'Войти', exact: true }).click();
+    await expect(bPage.getByText(text, { exact: true })).toBeVisible();
+    await expect(bPage.getByText(reply, { exact: true })).toHaveCount(1);
+    expect((await a.api.post('/api/v1/messages', {
+      data: { recipientIds: [b.id, randomUUID()], content: 'Проверка состава группы' }
+    })).status()).toBe(404);
+    expect((await a.api.post('/api/v1/messages', {
+      data: { recipientIds: [b.id, b.id], content: 'Повторяющийся получатель' }
+    })).status()).toBe(400);
+    await aPage.close();
   });
   await bPage.close();
   console.log(`EN-002 message=${id} sender=${message.sender_id} C=404`);

@@ -5,7 +5,8 @@ import { db, transaction } from '../../db.js';
 import { fetchUpstream } from '../../http.js';
 
 type Credential = { email: string; key: string };
-export type Message = { id: number; sender_full_name: string; sender_id: number; content: string; subject: string };
+export type Message = { id: number; sender_full_name: string; sender_id: number; content: string; subject: string;
+  display_recipient?: string | { id: number; full_name: string }[] };
 const origin = () => {
   if (!process.env.ZULIP_ORIGIN) throw new ServiceUnavailableException('Zulip не настроен');
   return process.env.ZULIP_ORIGIN;
@@ -24,12 +25,12 @@ export async function zulip<T>(path: string, credential?: Credential, init: Requ
   return result;
 }
 
-export async function individual(userId: string): Promise<Credential> {
-  const { rows: [row] } = await db.query<{ email: string; credential: string }>(
-    "SELECT email, credential FROM zulip_identity WHERE user_id = $1 AND NOT revoke_pending AND credential <> ''", [userId]
+export async function individual(userId: string) {
+  const { rows: [row] } = await db.query<{ email: string; credential: string; external_id: string }>(
+    "SELECT email, credential, external_id FROM zulip_identity WHERE user_id = $1 AND NOT revoke_pending AND credential <> ''", [userId]
   );
   if (!row) throw new NotFoundException('Учётная запись Zulip недоступна');
-  return { email: row.email, key: unseal(row.credential, userId) };
+  return { email: row.email, key: unseal(row.credential, userId), externalId: Number(row.external_id) };
 }
 
 export async function keyFor(email: string, password: string): Promise<Credential> {
@@ -97,9 +98,12 @@ export async function queue(credential: Credential) {
   });
 }
 
-export async function history(credential: Credential, search?: string) {
+export async function history(credential: Credential, search?: string, recipients?: number[]) {
   const params = new URLSearchParams({ anchor: 'newest', num_before: '100', num_after: '0', apply_markdown: 'false' });
-  if (search) params.set('narrow', JSON.stringify([{ operator: 'search', operand: search }]));
+  const narrow = [];
+  if (search) narrow.push({ operator: 'search', operand: search });
+  if (recipients) narrow.push({ operator: 'dm', operand: recipients });
+  if (narrow.length) params.set('narrow', JSON.stringify(narrow));
   return (await zulip<{ messages: Message[] }>('messages?' + params, credential)).messages;
 }
 
@@ -152,9 +156,26 @@ function filePaths(content: string): string[] {
 }
 
 export function messageView(message: Message) {
+  const members = directMembers(message);
   return {
     id: message.id, sender_id: message.sender_id, sender: message.sender_full_name,
     topic: message.subject, content: message.content.replace(/\/user_uploads\/[^\s)]+/g, 'вложение'),
-    files: filePaths(message.content).map((_, index) => index + 1)
+    files: filePaths(message.content).map((_, index) => index + 1),
+    conversation: members ? { key: members.map(member => member.id).join(','),
+      participants: members.map(member => member.full_name) } : null
   };
+}
+
+function directMembers(message: Message) {
+  if (!Array.isArray(message.display_recipient)) return null;
+  const members = new Map(message.display_recipient.map(member => [member.id, member]));
+  members.set(message.sender_id, { id: message.sender_id, full_name: message.sender_full_name });
+  return [...members.values()].sort((a, b) => a.id - b.id);
+}
+
+export async function directRecipients(messageId: number, credential: Credential & { externalId: number }) {
+  const members = directMembers(await visibleMessage(messageId, credential));
+  if (!members?.some(member => member.id === credential.externalId)) throw new NotFoundException();
+  const others = members.filter(member => member.id !== credential.externalId).map(member => member.id);
+  return others.length ? others : [credential.externalId];
 }

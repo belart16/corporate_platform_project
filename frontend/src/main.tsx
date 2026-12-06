@@ -2,15 +2,16 @@ import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNod
 import { createRoot } from 'react-dom/client';
 import { Staff } from './staff';
 import { Permissions } from './permissions';
+import { Chats } from './chats';
 import './style.css';
 
 type Person = { id: string; display_name: string };
+type ChatPerson = Person & { chat_ready: boolean };
 type Profile = Person & { email: string; session_expires_at: string; can_manage_staff: boolean; can_manage_permissions: boolean };
 type Mail = { id: string; mailbox: string; subject: string };
 type Materials = Omit<Mail, 'id'> & { body: string; files: { id: number; filename: string }[] };
 type Article = Materials & { id: string; canAssign: boolean; canReply: boolean };
 type Task = { id: string; assignee_id: string; source_id: string | null; instruction: string; due_at: string; result: string | null };
-type Message = { id: number; sender: string; content: string; files: number[] };
 type Notice = { task_id: string };
 const modules = ['Чаты', 'Входящая почта', 'Поручения', 'Сотрудники', 'Права доступа'] as const;
 type Section = typeof modules[number] | 'Профиль';
@@ -99,7 +100,7 @@ function Workspace({ user, endSession }: { user: Profile; endSession: (message?:
   const [error, setError] = useState('');
   const [signingOut, setSigningOut] = useState(false);
   const [section, setSection] = useState<Section>('Чаты');
-  const [people, setPeople] = useState<Person[]>([]);
+  const [people, setPeople] = useState<ChatPerson[]>([]);
   const [notices, setNotices] = useState<Notice[]>([]);
   const [canManagePermissions, setCanManagePermissions] = useState(user.can_manage_permissions);
   const [articleId, setArticleId] = useState(() => new URLSearchParams(location.search).get('article'));
@@ -114,7 +115,7 @@ function Workspace({ user, endSession }: { user: Profile; endSession: (message?:
   }, [endSession]);
 
   useEffect(() => {
-    request<Person[]>('/people').then(setPeople).catch(fail);
+    request<ChatPerson[]>('/people').then(setPeople).catch(fail);
     const refresh = () => {
       void request<Notice[]>('/notifications').then(setNotices).catch(fail);
       void request<Profile>('/me').then(profile => setCanManagePermissions(profile.can_manage_permissions)).catch(fail);
@@ -183,7 +184,7 @@ function Workspace({ user, endSession }: { user: Profile; endSession: (message?:
         </time></dd></div>
       </dl>
     </section>}
-    {activeSection === 'Чаты' && <Chats people={recipients} fail={fail} />}
+    {activeSection === 'Чаты' && <Chats people={recipients} request={request} fail={fail} clearError={() => setError('')} />}
     {activeSection === 'Входящая почта' && <Inbox id={articleId} people={recipients}
       openArticle={id => open('Входящая почта', id)} openTask={id => open('Поручения', id)} fail={fail} />}
     {activeSection === 'Поручения' && <Tasks id={taskId} user={user} openTask={id => open('Поручения', id)}
@@ -196,44 +197,6 @@ function Recipient({ people }: { people: Person[] }) {
     <option value="" disabled>Выберите сотрудника</option>
     {people.map(person => <option value={person.id} key={person.id}>{person.display_name}</option>)}
   </select>;
-}
-
-function Chats({ people, fail }: { people: Person[]; fail: (error: unknown) => void }) {
-  const [messages, setMessages] = useState<Message[]>([]);
-  const [ready, setReady] = useState(false);
-  useEffect(() => {
-    const merge = (news: Message[]) => setMessages(items => {
-      const byId = new Map([...items, ...news].map(message => [message.id, message]));
-      return [...byId.values()].sort((a, b) => a.id - b.id).slice(-100);
-    });
-    const refresh = () => request<Message[]>('/messages').then(data => { merge(data); setReady(true); }).catch(fail);
-    void refresh();
-    const events = new EventSource(api + '/events');
-    events.addEventListener('cursor', refresh);
-    events.addEventListener('message', event => merge([JSON.parse(event.data)]));
-    return () => events.close();
-  }, []);
-  async function send(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const form = event.currentTarget;
-    const data = new FormData(form);
-    try {
-      await request('/messages', 'POST', { recipientId: data.get('recipient'), content: data.get('content') });
-      form.reset();
-    } catch (error) { fail(error); }
-  }
-  return <section><h2>Чаты</h2>
-    {ready && !messages.length && <p>Доступных сообщений пока нет.</p>}
-    <ul className="entries" aria-label="Сообщения">{messages.map(message => <li key={message.id}>
-      <strong>{message.sender}</strong><p className="content">{message.content}</p>
-      {message.files.map(file => <a key={file} href={`${api}/messages/${message.id}/files/${file}`}>Скачать вложение {file}</a>)}
-    </li>)}</ul>
-    <form className="panel" onSubmit={send}>
-      <label>Получатель<Recipient people={people} /></label>
-      <label>Сообщение<textarea name="content" maxLength={4000} required /></label>
-      <button>Отправить сообщение</button>
-    </form>
-  </section>;
 }
 
 function Inbox({ id, people, openArticle, openTask, fail }: {

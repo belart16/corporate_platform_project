@@ -1,11 +1,12 @@
 import {
-  Body, Controller, Get, NotFoundException, Param, Post, Query, Req, Res
+  BadRequestException, Body, Controller, Get, Headers, NotFoundException, Param, Post, Query, Req, Res
 } from '@nestjs/common';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { currentUser, requireTechnician } from '../auth/session.js';
 import { db, transaction } from '../db.js';
 import { download, fields, numberId, text, uuid } from '../http.js';
-import { fileFor, history, individual, messageView, queue, visibleMessage, zulip, type Message } from '../integrations/zulip/client.js';
+import { directRecipients, fileFor, history, individual, messageView, queue, visibleMessage, zulip, type Message } from '../integrations/zulip/client.js';
+import { sendDirect } from './send.js';
 
 @Controller('api/v1')
 export class ConversationsController {
@@ -13,15 +14,19 @@ export class ConversationsController {
   async people(@Req() request: IncomingMessage) {
     await currentUser(request);
     const { rows } = await db.query(
-      'SELECT id, display_name FROM app_user WHERE active AND NOT technician ORDER BY display_name'
+      `SELECT u.id, u.display_name, EXISTS (SELECT 1 FROM zulip_identity z
+        WHERE z.user_id = u.id AND NOT z.revoke_pending AND z.credential <> '') AS chat_ready
+       FROM app_user u WHERE u.active AND NOT u.technician ORDER BY u.display_name, u.id`
     );
     return rows;
   }
 
   @Get('messages')
-  async history(@Req() request: IncomingMessage, @Query('q') search?: string) {
+  async history(@Req() request: IncomingMessage, @Query('q') search?: string, @Query('conversation') conversation?: string) {
     const user = await currentUser(request);
-    const messages = await history(await individual(user.id), search ? text(search, 100) : undefined);
+    const credential = await individual(user.id);
+    const recipients = conversation === undefined ? undefined : await directRecipients(numberId(conversation), credential);
+    const messages = await history(credential, search ? text(search, 100) : undefined, recipients);
     await currentUser(request);
     return messages.map(messageView);
   }
@@ -35,19 +40,32 @@ export class ConversationsController {
   }
 
   @Post('messages')
-  async send(@Req() request: IncomingMessage, @Body() input: unknown) {
+  async send(@Req() request: IncomingMessage, @Body() input: unknown, @Headers('idempotency-key') key?: string) {
     const user = await currentUser(request);
-    const body = fields(input, ['recipientId', 'content']);
-    const { rows: [row] } = await db.query<{ external_id: string }>(
+    const body = fields(input, ['recipientId', 'recipientIds', 'replyTo', 'content']);
+    if ([body.recipientId, body.recipientIds, body.replyTo].filter(value => value !== undefined).length !== 1) {
+      throw new BadRequestException('Укажите получателей или сообщение беседы');
+    }
+    const content = text(body.content, 4_000);
+    const requestKey = key === undefined ? undefined : uuid(key);
+    const credential = await individual(user.id);
+    const recipients = body.replyTo === undefined ? body.recipientIds ?? [body.recipientId]
+      : await directRecipients(numberId(body.replyTo), credential);
+    if (!Array.isArray(recipients) || !recipients.length || recipients.length > 20) {
+      throw new BadRequestException('Выберите от одного до 20 получателей');
+    }
+    const ids = body.replyTo === undefined ? recipients.map(uuid) : recipients;
+    if (new Set(ids).size !== ids.length) throw new BadRequestException('Получатели не должны повторяться');
+    const { rows } = await db.query<{ external_id: string }>(
       `SELECT z.external_id FROM zulip_identity z JOIN app_user u ON u.id = z.user_id
-       WHERE u.id = $1 AND u.active AND NOT u.technician`, [uuid(body.recipientId)]
+       WHERE ${body.replyTo === undefined ? 'u.id = ANY($1::uuid[])' : 'z.external_id = ANY($1::bigint[])'}
+        AND u.active AND NOT u.technician AND NOT z.revoke_pending AND z.credential <> ''`, [ids]
     );
-    if (!row) throw new NotFoundException();
-    const result = await zulip<{ id: number }>('messages', await individual(user.id), {
-      method: 'POST',
-      body: new URLSearchParams({ type: 'direct', to: '[' + row.external_id + ']', content: text(body.content, 4_000) })
-    });
-    return { id: result.id };
+    if (rows.length !== ids.length) throw new NotFoundException('Один из получателей недоступен');
+    const externalIds = rows.map(row => Number(row.external_id)).sort((a, b) => a - b);
+    const others = externalIds.filter(id => id !== credential.externalId);
+    await currentUser(request);
+    return sendDirect(user.id, credential, others.length ? others : externalIds, content, requestKey);
   }
 
   @Get('messages/:id/files/:index')
