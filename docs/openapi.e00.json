@@ -319,6 +319,10 @@
               }
             }
           },
+          "400": {
+            "description": "Неверный запрос поиска или идентификатор сообщения беседы",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
           "401": {
             "description": "Требуется активная сессия",
             "content": {
