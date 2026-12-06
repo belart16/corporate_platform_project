@@ -21,13 +21,17 @@ export class ConversationsController {
   @Get('messages')
   async history(@Req() request: IncomingMessage, @Query('q') search?: string) {
     const user = await currentUser(request);
-    return (await history(await individual(user.id), search ? text(search, 100) : undefined)).map(messageView);
+    const messages = await history(await individual(user.id), search ? text(search, 100) : undefined);
+    await currentUser(request);
+    return messages.map(messageView);
   }
 
   @Get('messages/:id')
   async message(@Req() request: IncomingMessage, @Param('id') id: string) {
     const user = await currentUser(request);
-    return messageView(await visibleMessage(numberId(id), await individual(user.id)));
+    const message = await visibleMessage(numberId(id), await individual(user.id));
+    await currentUser(request);
+    return messageView(message);
   }
 
   @Post('messages')
@@ -51,8 +55,10 @@ export class ConversationsController {
     @Param('id') id: string, @Param('index') index: string) {
     const user = await currentUser(request);
     const file = await fileFor(numberId(id), numberId(index), await individual(user.id));
-    await currentUser(request);
-    await download(file, response);
+    await download(file.response, response, async () => {
+      await file.authorize();
+      await currentUser(request);
+    });
   }
 
   @Get('events')
@@ -60,10 +66,6 @@ export class ConversationsController {
     const user = await currentUser(request);
     const credential = await individual(user.id);
     let active = await queue(credential);
-    response.writeHead(200, {
-      'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'private, no-store', 'X-Accel-Buffering': 'no'
-    });
-    response.write(': connected\n\n');
     let cursor = /^\d+$/.test(String(request.headers['last-event-id']))
       ? Number(request.headers['last-event-id']) : undefined;
     const emit = (message: Message) => {
@@ -71,15 +73,19 @@ export class ConversationsController {
       cursor = Math.max(cursor ?? 0, message.id);
     };
     try {
+      await currentUser(request);
+      response.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'private, no-store', 'X-Accel-Buffering': 'no'
+      });
+      response.write(': connected\n\n');
       // shortcut: the E00 history window is bounded to 100 messages; paginate from the cursor for E02.
+      const recent = await history(credential);
+      await currentUser(request);
       if (cursor === undefined) {
-        const messages = await history(credential);
-        cursor = messages.at(-1)?.id ?? 0;
+        cursor = recent.at(-1)?.id ?? 0;
         response.write(`id: ${cursor}\nevent: cursor\ndata: {}\n\n`);
       } else {
-        const messages = await history(credential);
-        await currentUser(request);
-        for (const message of messages) if (message.id > cursor) emit(message);
+        for (const message of recent) if (message.id > cursor) emit(message);
       }
       while (!response.destroyed) {
         const query = new URLSearchParams({ queue_id: active.queue_id, last_event_id: String(active.last_event_id) });
@@ -101,10 +107,11 @@ export class ConversationsController {
         }
         response.write(': heartbeat\n\n');
       }
-    } catch {
+    } catch (error) {
+      if (!response.headersSent) throw error;
       // Reconnect through a fresh authenticated SSE request.
     } finally {
-      response.end();
+      if (response.headersSent) response.end();
       const query = new URLSearchParams({ queue_id: active.queue_id });
       await zulip('events?' + query, credential, { method: 'DELETE' }).catch(() => undefined);
     }

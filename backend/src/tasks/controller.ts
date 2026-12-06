@@ -56,6 +56,7 @@ export class TasksController {
     const selected = [...new Set(body.attachmentIds.map(numberId))].sort((a, b) => a - b);
     if (selected.some(id => !article.attachments.some(file => file.id === id))) throw new NotFoundException();
     const fingerprint = createHash('sha256').update(JSON.stringify([source.id, assignee, instruction, due, selected])).digest('hex');
+    await currentUser(request);
     return transaction(async client => {
       const { rows: [created] } = await client.query(
         `INSERT INTO task (id, creator_id, assignee_id, source_id, instruction, due_at, attachment_ids, request_key, request_hash, department_id)
@@ -95,7 +96,8 @@ export class TasksController {
   async notifications(@Req() request: IncomingMessage) {
     const user = await currentUser(request);
     return (await db.query(
-      'SELECT task_id FROM notification WHERE recipient_id = $1 ORDER BY created_at DESC LIMIT 50', [user.id]
+      `SELECT n.task_id FROM notification n JOIN task t ON t.id = n.task_id AND t.assignee_id = n.recipient_id
+       WHERE n.recipient_id = $1 ORDER BY n.created_at DESC LIMIT 50`, [user.id]
     )).rows;
   }
 }

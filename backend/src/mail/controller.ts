@@ -59,9 +59,10 @@ export class MailController {
     if (!article.attachments.some(attachment => attachment.id === fileId)) throw new NotFoundException();
     const upstream = await zammadRequest(`ticket_attachment/${ref.ticket_id}/${ref.article_id}/${fileId}`);
     if (!upstream.ok) throw new NotFoundException();
-    await currentUser(request);
-    await materialReference(user.id, ref.id, fileId);
-    await download(upstream, response);
+    await download(upstream, response, async () => {
+      await currentUser(request);
+      await materialReference(user.id, ref.id, fileId);
+    });
   }
 
   @Post('mail/replies')

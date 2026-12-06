@@ -39,7 +39,7 @@ export async function fetchUpstream(origin: string, path: string, init: RequestI
   }
 }
 
-export async function download(response: Response, target: ServerResponse) {
+export async function download(response: Response, target: ServerResponse, authorize: () => Promise<void>) {
   const sizeLimit = 5 * 1024 * 1024;
   if (!response.body || Number(response.headers.get('content-length')) > sizeLimit) {
     throw new BadRequestException('Размер файла превышает 5 МиБ');
@@ -51,6 +51,7 @@ export async function download(response: Response, target: ServerResponse) {
     if (bytes > sizeLimit) throw new BadRequestException('Размер файла превышает 5 МиБ');
     chunks.push(Buffer.from(chunk));
   }
+  await authorize();
   target.writeHead(200, {
     'Content-Type': 'application/octet-stream',
     'Content-Disposition': 'attachment',

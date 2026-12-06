@@ -1,4 +1,4 @@
-import { expect, test, type Browser } from '@playwright/test';
+import { expect, test, type Browser, type Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -194,7 +194,37 @@ test('T-012 отзыв чтения ящика сохраняет только �
   }
 });
 
-test('EN-002 чат использует отдельные личности Zulip', async ({ browser, baseURL }) => {
+async function replayMessageIds(page: Page, cursor: number, lastMessage: number) {
+  return page.evaluate(async ({ cursor, lastMessage }) => {
+    const stream = await fetch('/api/v1/events', {
+      headers: { 'Last-Event-ID': String(cursor) }, signal: AbortSignal.timeout(15_000)
+    });
+    if (!stream.ok || !stream.body) throw new Error('Поток Zulip недоступен');
+    const reader = stream.body.getReader();
+    const decoder = new TextDecoder();
+    const ids: number[] = [];
+    let pending = '';
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) throw new Error('Поток завершился до сообщения');
+        pending += decoder.decode(value, { stream: true });
+        const frames = pending.split('\n\n');
+        pending = frames.pop() ?? '';
+        for (const frame of frames) {
+          const id = /^id: (\d+)$/m.exec(frame)?.[1];
+          if (!id || !frame.includes('\nevent: message\n')) continue;
+          ids.push(Number(id));
+          if (Number(id) === lastMessage) return ids;
+        }
+      }
+    } finally {
+      await reader.cancel().catch(() => undefined);
+    }
+  }, { cursor, lastMessage });
+}
+
+test('EN-002 / US-004 чат использует отдельные личности Zulip', async ({ browser, baseURL }) => {
   const a = await login(browser, 'A', baseURL!);
   const b = await login(browser, 'B', baseURL!);
   const c = await login(browser, 'C', baseURL!);
@@ -234,6 +264,21 @@ test('EN-002 чат использует отдельные личности Zul
   expect(await allowed.text()).toContain('Синтетическое вложение Zulip');
   expect((await c.api.get(file)).status()).toBe(404);
   expect(await (await c.api.get(search)).json()).toEqual([]);
+  await test.step('US-004 восстановление событий выдаёт только сообщения пользователя', async () => {
+    const sentinel = await a.api.post('/api/v1/messages', { data: { recipientId: c.id, content: 'Проверка событий ' + randomUUID() } });
+    expect(sentinel.status()).toBe(201);
+    const { id: cMessage } = await sentinel.json();
+    const cPage = await c.context.newPage();
+    try {
+      await cPage.goto('/');
+      expect(await replayMessageIds(bPage, id - 1, id)).toEqual([id]);
+      const observed = await replayMessageIds(cPage, id - 1, cMessage);
+      expect(observed).toContain(cMessage);
+      expect(observed).not.toContain(id);
+    } finally {
+      await cPage.close();
+    }
+  });
   await bPage.close();
   console.log(`EN-002 message=${id} sender=${message.sender_id} C=404`);
 });

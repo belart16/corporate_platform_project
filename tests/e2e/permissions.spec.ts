@@ -6,7 +6,7 @@ import { parseEnv } from 'node:util';
 
 const endpoint = '/api/v1/permissions';
 
-test('US-003 директор делегирует выдачу и отзывает её в той же сессии', async ({ browser, playwright, request, baseURL }) => {
+test('US-003 / US-004 директор делегирует выдачу и отзывает её в той же сессии', async ({ browser, playwright, request, baseURL }) => {
   const site = new URL(baseURL!);
   test.skip(site.protocol !== 'http:' || site.port !== (process.env.PLATFORM_PORT ?? '15173') || !['localhost', '127.0.0.1'].includes(site.hostname),
     'Проверка использует синтетические записи локального corp-e00.');
@@ -194,11 +194,46 @@ test('US-003 директор делегирует выдачу и отзыва�
     expect((await delegate.get(articleUrl)).status()).toBe(404);
     expect((await director.post(`${endpoint}/grants/${managementId}/revoke`)).status()).toBe(201);
     expect((await delegate.get(`/api/v1/tasks/${taskId}`)).status()).toBe(404);
+
+    await test.step('US-004 чужие письма, файлы и поручения скрыты, уведомление следует за правом исполнителя', async () => {
+      for (const [path, absent] of [[articleUrl, `${articles}/${randomUUID()}`],
+        [`${articleUrl}/files/${shared.id}`, `${articles}/${randomUUID()}/files/${shared.id}`],
+        [`/api/v1/tasks/${taskId}`, `/api/v1/tasks/${randomUUID()}`]]) {
+        const [denied, unknown] = await Promise.all([tech.get(path), tech.get(absent)]);
+        expect(denied.status()).toBe(404);
+        expect(await denied.json()).toEqual(await unknown.json());
+      }
+      for (const path of [articles, '/api/v1/tasks', '/api/v1/notifications']) {
+        const response = await tech.get(path);
+        expect(response.status()).toBe(200);
+        expect(await response.json()).toEqual([]);
+      }
+      expect((await tech.get('/api/v1/messages')).status()).toBe(404);
+      expect((await tech.get('/api/v1/events', { timeout: 5000 })).status()).toBe(404);
+      expect((await recipient.get(`/api/v1/tasks/${otherTaskId}`)).status()).toBe(404);
+      expect((await tech.post(`/api/v1/tasks/${taskId}/result`, { data: { result: 'Проверка T-012' } })).status()).toBe(404);
+      expect((await recipient.post(`/api/v1/tasks/${otherTaskId}/result`, { data: { result: 'Проверка T-012' } })).status()).toBe(404);
+      fixture(`
+        await client.query('INSERT INTO notification (task_id, recipient_id) VALUES ($1, $2)', tasks[0].slice(0, 2));
+      `);
+      expect(await (await recipient.get('/api/v1/notifications')).json()).toEqual([{ task_id: taskId }]);
+      fixture(`
+        await client.query('UPDATE task SET assignee_id = $1 WHERE id = $2 AND assignee_id = $3',
+          [users[0][0], tasks[0][0], tasks[0][1]]);
+      `);
+      expect(await (await recipient.get('/api/v1/notifications')).json()).toEqual([]);
+      expect(await (await recipient.get(`/api/v1/tasks/${taskId}`)).json()).toMatchObject({ source_id: null });
+      expect((await recipient.get(articleUrl)).status()).toBe(404);
+      expect((await recipient.post(`/api/v1/tasks/${taskId}/result`, { data: { result: 'Синтетический результат' } })).status()).toBe(404);
+      expect((await delegate.get(articleUrl)).status()).toBe(200);
+      expect((await delegate.post(`/api/v1/tasks/${taskId}/result`, { data: { result: 'Синтетический результат' } })).status()).toBe(201);
+    });
   } finally {
     try {
       fixture(`
         const ids = users.map(user => user[0]);
         await client.query('DELETE FROM mail_reply WHERE actor_id = ANY($1::uuid[])', [ids]);
+        await client.query('DELETE FROM notification WHERE task_id = ANY($1::uuid[]) AND recipient_id = ANY($2::uuid[])', [tasks.map(task => task[0]), ids]);
         await client.query('DELETE FROM task WHERE id = ANY($1::uuid[]) AND assignee_id = ANY($2::uuid[])', [tasks.map(task => task[0]), ids]);
         await client.query('DELETE FROM app_session WHERE user_id = ANY($1::uuid[])', [ids]);
         await client.query('DELETE FROM business_grant WHERE user_id = ANY($1::uuid[])', [ids]);

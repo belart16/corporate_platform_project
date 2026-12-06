@@ -140,7 +140,10 @@ export async function fileFor(messageId: number, index: number, credential: Cred
   }
   const response = await fetchUpstream(temporary.origin, temporary.pathname + temporary.search);
   if (!response.ok) throw new NotFoundException();
-  return response;
+  return { response, authorize: async () => {
+    const current = await visibleMessage(messageId, credential);
+    if (filePaths(current.content)[index - 1] !== path) throw new NotFoundException();
+  } };
 }
 
 function filePaths(content: string): string[] {
