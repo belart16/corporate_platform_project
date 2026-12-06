@@ -8,7 +8,7 @@ const endpoint = '/api/v1/permissions';
 
 test('US-003 директор делегирует выдачу и отзывает её в той же сессии', async ({ browser, playwright, request, baseURL }) => {
   const site = new URL(baseURL!);
-  test.skip(site.protocol !== 'http:' || site.port !== '15173' || !['localhost', '127.0.0.1'].includes(site.hostname),
+  test.skip(site.protocol !== 'http:' || site.port !== (process.env.PLATFORM_PORT ?? '15173') || !['localhost', '127.0.0.1'].includes(site.hostname),
     'Проверка использует синтетические записи локального corp-e00.');
   expect((await request.get(endpoint)).status()).toBe(401);
 
@@ -63,7 +63,13 @@ test('US-003 директор делегирует выдачу и отзыва�
 
     const catalog = await director.get(endpoint);
     expect(catalog.status()).toBe(200);
-    const { mailboxes } = await catalog.json() as { mailboxes: { group_id: string; address: string }[] };
+    const { mailboxes, grants } = await catalog.json() as {
+      mailboxes: { group_id: string; address: string }[];
+      grants: { id: string; user_id: string; operation: string; revoked_at: string | null }[];
+    };
+    const directorId = (await (await director.get('/api/v1/me')).json()).id;
+    const directorGrant = grants.find(entry => entry.user_id === directorId && entry.operation === 'mail_read' && !entry.revoked_at);
+    expect(directorGrant).toBeDefined();
     const groupId = mailboxes.find(box => box.address === 'info@example.test')!.group_id;
     const otherGroup = mailboxes.find(box => box.address === 'marketing@example.test')!.group_id;
     const scope = { userId: delegateId, operation: 'mail_read', departmentId, groupId };
@@ -83,10 +89,11 @@ test('US-003 директор делегирует выдачу и отзыва�
     expect(delegateCatalog.status()).toBe(200);
     expect((await delegateCatalog.json()).people).not.toContainEqual(expect.objectContaining({ id: outsiderId }));
     expect((await delegate.post(`${endpoint}/delegations`, { data: { ...scope, userId: recipientId } })).status()).toBe(403);
-    for (const data of [{ ...grant, userId: delegateId }, { ...grant, userId: outsiderId },
+    for (const data of [{ ...grant, userId: delegateId }, { ...grant, userId: outsiderId }, { ...grant, userId: directorId },
       { ...grant, groupId: otherGroup }, { ...grant, operation: 'mail_reply' }]) {
       expect((await delegate.post(`${endpoint}/grants`, { data })).status()).toBe(403);
     }
+    expect((await delegate.post(`${endpoint}/grants/${directorGrant!.id}/revoke`)).status()).toBe(404);
 
     const attested = await delegate.post(`${endpoint}/grants`, { data: grant });
     expect(attested.status()).toBe(201);
@@ -139,6 +146,14 @@ test('US-003 директор делегирует выдачу и отзыва�
     expect((await recipient.get(articleUrl)).status()).toBe(200);
     expect((await director.post(`${endpoint}/grants/${secondGrant}/revoke`)).status()).toBe(201);
     expect((await recipient.get(articleUrl)).status()).toBe(404);
+
+    const dormant = await director.post(`${endpoint}/grants`, { data: { ...grant, operation: 'mail_reply' } });
+    expect(dormant.status()).toBe(201);
+    const dormantId = (await dormant.json()).id;
+    const currentCatalog = await director.get(endpoint);
+    expect(currentCatalog.status()).toBe(200);
+    expect((await currentCatalog.json()).grants).toContainEqual(expect.objectContaining({ id: dormantId, applicable: false }));
+    expect((await recipient.post('/api/v1/mail/replies', reply)).status()).toBe(404);
 
     const original = await director.get(articleUrl);
     expect(original.status()).toBe(200);
@@ -199,7 +214,7 @@ test('US-003 директор делегирует выдачу и отзыва�
 
 test('US-003 директор открывает выдачу прав и делегирование на телефоне', async ({ page, baseURL }) => {
   const site = new URL(baseURL!);
-  test.skip(site.protocol !== 'http:' || site.port !== '15173' || !['localhost', '127.0.0.1'].includes(site.hostname),
+  test.skip(site.protocol !== 'http:' || site.port !== (process.env.PLATFORM_PORT ?? '15173') || !['localhost', '127.0.0.1'].includes(site.hostname),
     'Проверка использует синтетическую учётную запись директора.');
   const env = parseEnv(readFileSync('.env.integration', 'utf8'));
   await page.setViewportSize({ width: 390, height: 844 });

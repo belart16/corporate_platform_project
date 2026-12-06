@@ -1,6 +1,8 @@
 param([string]$ExpectedFile = 'test-results/expected-replies.json')
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'requirements.ps1')
+Assert-E00Requirements
 Push-Location (Join-Path $PSScriptRoot '..')
 try {
     $local = Get-Content -LiteralPath '.env.integration' -Raw | ConvertFrom-StringData

@@ -4,7 +4,14 @@
 
 ## С чего начать
 
-[Функциональный срез E00 принят](docs/test-cases/E00-acceptance.md#результат-ручной-приёмки-04122026). В [этапе E01](docs/plans/E01-identity.md) [US-001 «Один вход»](docs/plans/E01-identity.md#us-001-результат-приёмки) и [US-002 «Сотрудники и подразделения»](docs/plans/US-002-staff-design.md#результат-ручной-приёмки) приняты владельцем и закрыты. В [US-003 «Выдача и отзыв прав»](docs/plans/US-003-permissions-design.md) реализованы выдача, отзыв и делегирование бизнес-прав. [Ручная приёмка US-003](docs/plans/US-003-permissions-design.md#ручная-приёмка) ожидает проверки владельцем. Для локального запуска нужны PowerShell 7, Node.js 24 LTS, npm 11 и запущенный Docker Desktop с контекстом `desktop-linux`.
+[Функциональный срез E00 принят](docs/test-cases/E00-acceptance.md#результат-ручной-приёмки-04122026). В [этапе E01](docs/plans/E01-identity.md) приняты и закрыты [US-001 «Один вход»](docs/plans/E01-identity.md#us-001-результат-приёмки), [US-002 «Сотрудники и подразделения»](docs/plans/US-002-staff-design.md#результат-ручной-приёмки) и [US-003 «Выдача и отзыв прав»](docs/plans/US-003-permissions-design.md#результат-приёмки). Следующая история по плану — US-004 «Серверный запрет и регрессия».
+
+### Системные требования для локальной разработки
+
+- Windows с Docker Desktop, Docker Compose и запущенным Linux-контекстом `desktop-linux`.
+- **PowerShell 7**. Установите командой `winget install --id Microsoft.PowerShell`, откройте новый терминал и проверьте `pwsh --version`. Исполняемый файл `pwsh` должен быть доступен через `PATH`.
+- Node.js 24 LTS (`24.20.0` и новее в серии 24) и npm 11. Проверка — `node --version` и `npm.cmd --version`.
+- Microsoft Edge для сквозных тестов Playwright на Windows.
 
 ### Базовый запуск
 
@@ -43,6 +50,8 @@ node tests/worker-resume.mjs
 ### Ежедневная работа с полным контуром
 
 После первичной подготовки полного контура запускайте эти команды в корне проекта из PowerShell. В оболочке, где разрешён `npm.ps1`, можно использовать `npm` вместо `npm.cmd`.
+
+Перед `dev:*` запускается проверка PowerShell, Docker Compose и доступности `desktop-linux`. Команды запуска и проверки API также проверяют Node.js. При ошибке выполните указанную в сообщении команду диагностики после исправления зависимости.
 
 ```powershell
 npm.cmd run dev:start

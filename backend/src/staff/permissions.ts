@@ -59,7 +59,10 @@ export class PermissionsController {
       db.query(`SELECT id, name FROM department WHERE $1 OR id = ANY($2::uuid[]) ORDER BY name`, [actor.director, departments]),
       db.query(`SELECT group_id, address FROM mailbox WHERE $1 OR group_id = ANY($2::bigint[]) ORDER BY address`, [actor.director, groups]),
       db.query(`SELECT g.*, u.display_name AS recipient_name, u.active AND
-          (g.operation <> 'department_tasks' OR u.staff_role IS NOT DISTINCT FROM 'head' AND u.department_id IS NOT DISTINCT FROM g.department_id) AS applicable,
+          (g.operation <> 'department_tasks' OR u.staff_role IS NOT DISTINCT FROM 'head' AND u.department_id IS NOT DISTINCT FROM g.department_id)
+          AND (g.operation NOT IN ('mail_reply', 'mail_assign') OR EXISTS (
+            SELECT 1 FROM mailbox_access ma WHERE ma.user_id = g.user_id AND ma.group_id = g.group_id AND ma.can_read
+          )) AS applicable,
           m.address AS mailbox, d.name AS department, issuer.display_name AS issuer_name
         FROM business_grant g JOIN app_user u ON u.id = g.user_id LEFT JOIN mailbox m USING (group_id)
         LEFT JOIN department d ON d.id = g.department_id LEFT JOIN app_user issuer ON issuer.id = g.granted_by

@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test as base, type APIRequestContext } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -8,6 +8,28 @@ const departments = '/api/v1/admin/departments';
 const employees = '/api/v1/admin/employees';
 const compose = ['--context', 'desktop-linux', 'compose', '-p', 'corp-e00', '--env-file', '.env',
   '--env-file', '.env.integration', '--env-file', '.env.runtime', '-f', 'compose.yaml', '-f', 'compose.real.yaml'];
+
+type StorageState = Awaited<ReturnType<APIRequestContext['storageState']>>;
+const test = base.extend<{}, { technicianState: StorageState }>({
+  technicianState: [async ({ playwright }, use, worker) => {
+    const site = new URL(worker.project.use.baseURL!);
+    if (!['localhost', '127.0.0.1'].includes(site.hostname)) {
+      await use({ cookies: [], origins: [] });
+      return;
+    }
+    const env = parseEnv(readFileSync('.env.integration', 'utf8'));
+    const session = await playwright.request.newContext({ baseURL: site.origin, extraHTTPHeaders: { Origin: site.origin } });
+    try {
+      expect((await session.post('/api/v1/auth/login', {
+        data: { email: 'technician@example.test', password: env.E00_PERSON_TECH_PASSWORD }
+      })).status()).toBe(201);
+      await use(await session.storageState());
+      await session.post('/api/v1/auth/logout');
+    } finally {
+      await session.dispose();
+    }
+  }, { scope: 'worker' }]
+});
 
 function docker(...args: string[]) {
   return execFileSync('docker', [...compose, ...args], { encoding: 'utf8', timeout: 25_000 }).trim();
@@ -35,18 +57,15 @@ function loseZulipCreateResponse() {
   `);
 }
 
-test('US-002 только техадмин читает и редактирует справочник подразделений', async ({ playwright, request, baseURL }) => {
+test('US-002 только техадмин читает и редактирует справочник подразделений', async ({ playwright, request, baseURL, technicianState }) => {
   const { origin, hostname } = new URL(baseURL!);
   test.skip(!['localhost', '127.0.0.1'].includes(hostname), 'Проверка использует синтетические записи локального стенда.');
   expect((await request.get(departments)).status()).toBe(401);
 
   const env = parseEnv(readFileSync('.env.integration', 'utf8'));
-  const admin = await playwright.request.newContext({ baseURL: origin, extraHTTPHeaders: { Origin: origin } });
+  const admin = await playwright.request.newContext({ baseURL: origin, extraHTTPHeaders: { Origin: origin }, storageState: technicianState });
   const employee = await playwright.request.newContext({ baseURL: origin, extraHTTPHeaders: { Origin: origin } });
   try {
-    expect((await admin.post('/api/v1/auth/login', {
-      data: { email: 'technician@example.test', password: env.E00_PERSON_TECH_PASSWORD }
-    })).status()).toBe(201);
     expect((await employee.post('/api/v1/auth/login', {
       data: { email: 'person-a@example.test', password: env.E00_PERSON_A_PASSWORD }
     })).status()).toBe(201);
@@ -86,20 +105,19 @@ test('US-002 только техадмин читает и редактируе�
       { id: department.id, name: newName }, { id: expect.any(String), name: other }
     ]));
   } finally {
-    await Promise.all([admin.post('/api/v1/auth/logout'), employee.post('/api/v1/auth/logout')]);
+    await employee.post('/api/v1/auth/logout');
     await Promise.all([admin.dispose(), employee.dispose()]);
   }
 });
 
-test('US-002 создаёт сотрудника, восстанавливает Zulip и отзывает оба доступа', async ({ playwright, request, baseURL }) => {
+test('US-002 создаёт сотрудника, восстанавливает Zulip и отзывает оба доступа', async ({ playwright, request, baseURL, technicianState }) => {
   const site = new URL(baseURL!);
   const port = process.env.PLATFORM_PORT ?? parseEnv(readFileSync('.env', 'utf8')).PLATFORM_PORT ?? '15173';
   test.skip(site.protocol !== 'http:' || !['localhost', '127.0.0.1'].includes(site.hostname) || site.port !== port,
     'Сценарий использует подготовленный локальный Docker-контур.');
-  const env = parseEnv(readFileSync('.env.integration', 'utf8'));
-  const makeContext = () => playwright.request.newContext({ baseURL: site.origin, extraHTTPHeaders: { Origin: site.origin } });
-  const admin = await makeContext();
-  const staff = await makeContext();
+  const options = { baseURL: site.origin, extraHTTPHeaders: { Origin: site.origin } };
+  const admin = await playwright.request.newContext({ ...options, storageState: technicianState });
+  const staff = await playwright.request.newContext(options);
   const suffix = randomUUID().slice(0, 10);
   const email = `staff-${suffix}@example.test`;
   const password = 'Aa9' + randomUUID();
@@ -107,9 +125,6 @@ test('US-002 создаёт сотрудника, восстанавливает
   let id: string | undefined;
   try {
     expect((await request.get(employees)).status()).toBe(401);
-    expect((await admin.post('/api/v1/auth/login', {
-      data: { email: 'technician@example.test', password: env.E00_PERSON_TECH_PASSWORD }
-    })).status()).toBe(201);
     const unit = async (label: string) => {
       const response = await admin.post(departments, { data: { name: `${label} ${suffix}` } });
       expect(response.status()).toBe(201);
@@ -228,14 +243,11 @@ test('US-002 создаёт сотрудника, восстанавливает
   }
 });
 
-test('US-002 отклоняет некорректный адрес до создания сотрудника', async ({ request, baseURL }) => {
+test('US-002 отклоняет некорректный адрес до создания сотрудника', async ({ playwright, baseURL, technicianState }) => {
   const { origin, hostname } = new URL(baseURL!);
   test.skip(!['localhost', '127.0.0.1'].includes(hostname), 'Проверка использует синтетические записи локального стенда.');
-  const env = parseEnv(readFileSync('.env.integration', 'utf8'));
   const headers = { Origin: origin };
-  expect((await request.post('/api/v1/auth/login', {
-    headers, data: { email: 'technician@example.test', password: env.E00_PERSON_TECH_PASSWORD }
-  })).status()).toBe(201);
+  const request = await playwright.request.newContext({ baseURL: origin, extraHTTPHeaders: headers, storageState: technicianState });
   const suffix = randomUUID().slice(0, 10);
   const unit = await request.post(departments, { headers, data: { name: `Проверка адреса ${suffix}` } });
   expect(unit.status()).toBe(201);
@@ -256,19 +268,16 @@ test('US-002 отклоняет некорректный адрес до соз�
       expect(await list.json()).not.toContainEqual(expect.objectContaining({ email }));
     }
   } finally {
-    await request.post('/api/v1/auth/logout', { headers });
+    await request.dispose();
   }
 });
 
-test('US-002 техадмин ведёт сотрудников через экран управления', async ({ page, baseURL }) => {
+test('US-002 техадмин ведёт сотрудников через экран управления', async ({ page, baseURL, technicianState }) => {
   const site = new URL(baseURL!);
   test.skip(!['localhost', '127.0.0.1'].includes(site.hostname), 'Проверка использует синтетические записи локального стенда.');
-  const env = parseEnv(readFileSync('.env.integration', 'utf8'));
   await page.setViewportSize({ width: 390, height: 844 });
+  await page.context().addCookies(technicianState.cookies);
   await page.goto('/');
-  await page.getByLabel('Тестовая почта').fill('technician@example.test');
-  await page.getByLabel('Пароль').fill(env.E00_PERSON_TECH_PASSWORD);
-  await page.getByRole('button', { name: 'Войти', exact: true }).click();
   const section = page.getByRole('navigation', { name: 'Разделы' }).getByRole('button', { name: 'Сотрудники', exact: true });
   await expect(section).toBeVisible();
   await section.click();

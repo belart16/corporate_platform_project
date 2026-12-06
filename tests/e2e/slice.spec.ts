@@ -110,7 +110,7 @@ test('EN-004 письмо → поручение → уведомление → 
 
 test('T-012 отзыв чтения ящика сохраняет только материалы выданного поручения', async ({ browser, playwright, baseURL }) => {
   const site = new URL(baseURL!);
-  test.skip(site.protocol !== 'http:' || site.port !== '15173' || !['localhost', '127.0.0.1'].includes(site.hostname),
+  test.skip(site.protocol !== 'http:' || site.port !== (process.env.PLATFORM_PORT ?? '15173') || !['localhost', '127.0.0.1'].includes(site.hostname),
     'Фикстура предназначена для локального corp-e00.');
 
   const a = await login(browser, 'A', site.origin);

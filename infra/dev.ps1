@@ -1,6 +1,8 @@
 param([ValidateSet('start', 'stop', 'status', 'check', 'logs')][string]$Action)
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'requirements.ps1')
+Assert-E00Requirements -Node:($Action -in @('start', 'check'))
 Push-Location (Join-Path $PSScriptRoot '..')
 try {
     $compose = @('--context', 'desktop-linux', 'compose', '-p', 'corp-e00',

@@ -1,4 +1,6 @@
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'requirements.ps1')
+Assert-E00Requirements -Node -Npm
 Push-Location (Join-Path $PSScriptRoot '..')
 try {
     if (-not (Test-Path -LiteralPath '.env.integration') -or -not (Test-Path -LiteralPath '.env.runtime')) {

@@ -1,6 +1,8 @@
 param([switch]$Integration)
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'requirements.ps1')
+Assert-E00Requirements -Node -Npm
 Push-Location (Join-Path $PSScriptRoot '..')
 try {
     function Invoke-Compose {
