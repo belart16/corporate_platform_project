@@ -3,18 +3,19 @@ import test from 'node:test';
 import { uploadPayload } from '../dist/conversations/attachment.js';
 import { messageView, uploadChatFile } from '../dist/integrations/zulip/client.js';
 
-const upload = (filename, buffer) => uploadPayload({ payload: JSON.stringify({ filename, content: '' }) }, { buffer }).file;
+const upload = (filename, buffer) => uploadPayload({ payload: JSON.stringify({ filename, content: '' }) }, [{ buffer }]).attachments[0];
 
 test('attachment type uses bytes and a safe display name', () => {
   assert.equal(upload('Отчёт [тест].pdf', Buffer.from('%PDF-1.7\n')).filename, 'Отчёт _тест_.pdf');
   assert.equal(upload('Документ.txt', Buffer.from('Кириллица', 'utf8')).mime, 'text/plain');
+  assert.equal(upload('Инструкция.md', Buffer.from('# Кириллица', 'utf8')).mime, 'text/markdown');
   assert.throws(() => upload('photo.pdf', Buffer.from('%PDF-1.7', 'ascii').map(byte => byte | 0x80)), { status: 415 });
   assert.throws(() => upload('binary.txt', Buffer.from([0xff, 0x00])), { status: 415 });
   assert.throws(() => upload('page.html', Buffer.from('<p>text</p>')), { status: 415 });
   assert.throws(() => upload('empty.txt', Buffer.alloc(0)), { status: 400 });
 });
 
-test('DOCX requires the expected Word and content-type entries in its ZIP directory', () => {
+test('Office formats require the respective document part and content-type entries in the ZIP directory', () => {
   const zip = filenames => {
     const local = Buffer.from([0x50, 0x4b, 0x03, 0x04]);
     const directory = Buffer.concat(filenames.map(filename => {
@@ -33,8 +34,19 @@ test('DOCX requires the expected Word and content-type entries in its ZIP direct
     return Buffer.concat([local, directory, end]);
   };
   assert.match(upload('word.docx', zip(['[Content_Types].xml', 'word/document.xml'])).mime, /wordprocessingml\.document$/);
+  assert.match(upload('table.xlsx', zip(['[Content_Types].xml', 'xl/workbook.xml'])).mime, /spreadsheetml\.sheet$/);
+  assert.match(upload('slides.pptx', zip(['[Content_Types].xml', 'ppt/presentation.xml'])).mime, /presentationml\.presentation$/);
+  assert.throws(() => upload('table.xlsx', zip(['[Content_Types].xml', 'ppt/presentation.xml'])), { status: 415 });
   assert.throws(() => upload('excel.docx', zip(['[Content_Types].xml', 'xl/workbook.xml'])), { status: 415 });
   assert.throws(() => upload('truncated.docx', zip(['word/document.xml']).subarray(0, -1)), { status: 415 });
+});
+
+test('each attachment must have exactly one name and the whole list is validated', () => {
+  const payload = data => ({ payload: JSON.stringify(data) });
+  const file = { buffer: Buffer.from('Текст') };
+  assert.throws(() => uploadPayload(payload({ filename: 'old.txt', filenames: ['new.txt'] }), [file]), { status: 400 });
+  assert.throws(() => uploadPayload(payload({ filenames: ['one.txt'] }), [file, file]), { status: 400 });
+  assert.throws(() => uploadPayload(payload({ filenames: ['one.txt', 'wrong.pptx'] }), [file, file]), { status: 415 });
 });
 
 test('attachment names and indices are available while internal URLs are stripped', () => {

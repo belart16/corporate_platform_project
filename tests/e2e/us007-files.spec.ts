@@ -55,19 +55,51 @@ test('US-007 файл в личном чате и группе, проверка
     try { expect((await visitor.request.get(path)).status()).toBe(401); }
     finally { await visitor.close(); }
 
+    const files = [
+      { name: 'Таблица.xlsx', buffer: readFileSync('tests/e2e/fixtures/us007.xlsx') },
+      { name: 'Презентация.pptx', buffer: readFileSync('tests/e2e/fixtures/us007.pptx') },
+      { name: 'Заметка.md', buffer: Buffer.from('# Заметка US-007\n\n' + key) }
+    ].map(file => ({ ...file, mimeType: 'application/octet-stream' }));
+    const batchKey = randomUUID();
+    const sendBatch = (items: typeof files, requestKey = batchKey) => {
+      const multipart = new FormData();
+      multipart.set('payload', JSON.stringify({ recipientId: b.id, content: '', filenames: items.map(item => item.name) }));
+      for (const item of items) multipart.append('file', new Blob([new Uint8Array(item.buffer)]), 'upload');
+      return a.api.post(endpoint, { headers: { 'Idempotency-Key': requestKey }, multipart });
+    };
+    const batch = await sendBatch(files);
+    expect(batch.status()).toBe(201);
+    const { id: batchId } = await batch.json();
+    expect(await (await sendBatch(files)).json()).toEqual({ id: batchId });
+    expect((await sendBatch([...files].reverse())).status()).toBe(409);
+    expect((await sendBatch([...files, ...files], randomUUID())).status()).toBe(400);
+    const stored = await (await b.api.get(`/api/v1/messages/${batchId}`)).json();
+    expect(stored).toMatchObject({ files: [1, 2, 3], file_names: files.map(item => item.name) });
+    for (const [index, item] of files.entries()) {
+      const link = `/api/v1/messages/${batchId}/files/${index + 1}`;
+      const download = await b.api.get(link);
+      expect(download.status()).toBe(200);
+      expect(download.headers()['content-disposition']).toContain(encodeURIComponent(item.name));
+      expect(await download.body()).toEqual(item.buffer);
+      expect((await c.api.get(link)).status()).toBe(404);
+    }
+
     const page = await a.context.newPage();
     await page.goto('/');
     await page.getByLabel('Исполнитель', { exact: true }).check();
     await page.getByLabel('Наблюдатель', { exact: true }).check();
-    await page.getByLabel('Файл', { exact: true }).setInputFiles({ name: filename, mimeType: 'text/plain', buffer: bytes });
+    await page.getByLabel('Файлы', { exact: true }).setInputFiles(files);
     await page.getByLabel('Сообщение', { exact: true }).fill('Синтетическая подпись US-007 ' + key);
     const groupPost = page.waitForResponse(item => item.url().endsWith(endpoint) && item.request().method() === 'POST');
     await page.getByRole('button', { name: 'Отправить сообщение' }).click();
     const grouped = await groupPost;
     expect(grouped.status()).toBe(201);
-    const groupFile = `/api/v1/messages/${(await grouped.json()).id}/files/1`;
-    expect(await (await c.api.get(groupFile)).body()).toEqual(bytes);
-    await expect(page.getByRole('link', { name: new RegExp(filename) }).last()).toBeVisible();
+    const groupMessage = (await grouped.json()).id;
+    for (const [index, item] of files.entries()) {
+      const groupFile = `/api/v1/messages/${groupMessage}/files/${index + 1}`;
+      expect(await (await c.api.get(groupFile)).body()).toEqual(item.buffer);
+      await expect(page.locator(`a[href="${groupFile}"]`)).toContainText(item.name);
+    }
 
     const invalid = (name: string, buffer: Buffer) => a.api.post(endpoint, {
       headers: { 'Idempotency-Key': randomUUID() }, multipart: { payload: JSON.stringify({ recipientId: b.id, content: '', filename: name }),

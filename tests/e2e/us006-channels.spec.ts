@@ -144,19 +144,28 @@ test('US-006 управление закрытым каналом, темы и �
     expect((await (await b.api.get(channelPath + '/messages?' + new URLSearchParams({ topic }))).json())
       .map((item: { topic: string }) => item.topic)).toEqual([topic, topic]);
 
-    const data = { channelId: id, topic, content: `Материалы ${suffix}`, filename: 'us007-channel.txt' };
-    const file = { name: 'upload', mimeType: 'text/plain', buffer: Buffer.from('Synthetic channel attachment') };
+    const data = { channelId: id, topic, content: `Материалы ${suffix}`, filenames: ['us007-channel.txt', 'us007-channel.md'] };
+    const fileTexts = ['Synthetic channel attachment', '# Synthetic Markdown attachment'];
+    const batch = (name = topic) => {
+      const multipart = new FormData();
+      multipart.set('payload', JSON.stringify({ ...data, topic: name }));
+      for (const text of fileTexts) multipart.append('file', new Blob([text]), 'upload');
+      return multipart;
+    };
     const headers = { 'Idempotency-Key': randomUUID() };
     const upload = '/api/v1/messages/with-file';
-    const sent = await a.api.post(upload, { headers, multipart: { payload: JSON.stringify(data), file } });
+    const sent = await a.api.post(upload, { headers, multipart: batch() });
     expect(sent.status()).toBe(201);
     const { id: fileMessage } = await sent.json();
-    expect(await (await a.api.post(upload, { headers, multipart: { payload: JSON.stringify(data), file } })).json()).toEqual({ id: fileMessage });
-    expect((await a.api.post(upload, { headers, multipart: { payload: JSON.stringify({ ...data, topic: unrelated }), file } })).status()).toBe(409);
+    expect(await (await a.api.post(upload, { headers, multipart: batch() })).json()).toEqual({ id: fileMessage });
+    expect((await a.api.post(upload, { headers, multipart: batch(unrelated) })).status()).toBe(409);
     const detail = `/api/v1/messages/${fileMessage}`;
-    expect(await (await b.api.get(detail + '/files/1')).text()).toBe('Synthetic channel attachment');
-    expect((await c.api.get(detail + '/files/1')).status()).toBe(404);
-    await expect(bPage.getByRole('link', { name: 'Скачать вложение 1' })).toBeVisible();
+    const fileLinks = fileTexts.map((_, index) => `${detail}/files/${index + 1}`);
+    for (const [index, path] of fileLinks.entries()) {
+      expect(await (await b.api.get(path)).text()).toBe(fileTexts[index]);
+      expect((await c.api.get(path)).status()).toBe(404);
+      await expect(bPage.locator(`a[href="${path}"]`)).toContainText(data.filenames[index]);
+    }
 
     await aPage.getByRole('button', { name: 'Исключить Исполнитель' }).click();
     await expect(aPage.getByRole('button', { name: 'Исключить Исполнитель' })).toHaveCount(0);
@@ -164,11 +173,11 @@ test('US-006 управление закрытым каналом, темы и �
     await expect(bPage.getByText(message, { exact: true })).toHaveCount(0);
     expect(await listed(b.api)).not.toContain(id);
     for (const observer of [b, c]) {
-      for (const path of [channelPath + '/topics', channelPath + '/messages', detail, detail + '/files/1']) {
+      for (const path of [channelPath + '/topics', channelPath + '/messages', detail, ...fileLinks]) {
         expect((await observer.api.get(path)).status()).toBe(404);
       }
       expect((await observer.api.post('/api/v1/messages', { data: { channelId: id, topic, content: 'Проверка отказа' } })).status()).toBe(404);
-      expect((await observer.api.post(upload, { headers, multipart: { payload: JSON.stringify(data), file } })).status()).toBe(404);
+      expect((await observer.api.post(upload, { headers, multipart: batch() })).status()).toBe(404);
       expect(await (await observer.api.get('/api/v1/messages?q=' + suffix)).json()).toEqual([]);
     }
     const later = await a.api.post('/api/v1/messages', { data: { channelId: id, topic, content: hidden } });

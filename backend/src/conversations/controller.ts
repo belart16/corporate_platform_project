@@ -1,8 +1,8 @@
 import {
   BadRequestException, Body, Controller, Get, Headers, NotFoundException, Param, Post, Query, Req, Res,
-  UploadedFile, UseGuards, UseInterceptors
+  UploadedFiles, UseGuards, UseInterceptors
 } from '@nestjs/common';
-import { FileInterceptor } from '@nestjs/platform-express';
+import { FilesInterceptor } from '@nestjs/platform-express';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { currentUser, requireTechnician } from '../auth/session.js';
 import { db, transaction } from '../db.js';
@@ -10,7 +10,7 @@ import { attachmentLimit, download, fields, numberId, text, uuid } from '../http
 import { directRecipients, fileFor, history, individual, messageView, queue, requireSubscription, subscribedMessages,
   subscriptions, visibleMessage, zulip, type Message } from '../integrations/zulip/client.js';
 import { sendMessage } from './send.js';
-import { ChatUploadGuard, uploadPayload, type ChatAttachment } from './attachment.js';
+import { chatAttachmentCount, ChatUploadGuard, uploadPayload, type ChatAttachment } from './attachment.js';
 
 @Controller('api/v1')
 export class ConversationsController {
@@ -80,22 +80,24 @@ export class ConversationsController {
 
   @Post('messages/with-file')
   @UseGuards(ChatUploadGuard)
-  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: attachmentLimit + 1, files: 1, fields: 1, fieldSize: 32_000, parts: 3 } }))
-  async sendFile(@Req() request: IncomingMessage, @Body() input: unknown, @UploadedFile() upload?: { buffer: Buffer },
+  @UseInterceptors(FilesInterceptor('file', chatAttachmentCount, {
+    limits: { fileSize: attachmentLimit + 1, files: chatAttachmentCount, fields: 1, fieldSize: 32_000, parts: chatAttachmentCount + 2 }
+  }))
+  async sendFile(@Req() request: IncomingMessage, @Body() input: unknown, @UploadedFiles() uploads?: { buffer: Buffer }[],
     @Headers('idempotency-key') key?: string) {
     const requestKey = uuid(key);
-    const { message, file } = uploadPayload(input, upload);
-    return this.deliver(request, message, requestKey, file);
+    const { message, attachments } = uploadPayload(input, uploads);
+    return this.deliver(request, message, requestKey, attachments);
   }
 
-  private async deliver(request: IncomingMessage, input: unknown, key?: string, attachment?: ChatAttachment) {
+  private async deliver(request: IncomingMessage, input: unknown, key?: string, attachments?: ChatAttachment[]) {
     const user = await currentUser(request);
     const body = fields(input, ['recipientId', 'recipientIds', 'replyTo', 'channelId', 'topic', 'content']);
     if ([body.recipientId, body.recipientIds, body.replyTo, body.channelId].filter(value => value !== undefined).length !== 1 ||
       (body.channelId === undefined && body.topic !== undefined)) {
       throw new BadRequestException('Укажите получателей, сообщение беседы или канал');
     }
-    const content = attachment && body.content === '' ? '' : text(body.content, 4_000);
+    const content = attachments && body.content === '' ? '' : text(body.content, 4_000);
     const requestKey = key === undefined ? undefined : uuid(key);
     const credential = await individual(user.id);
     if (body.channelId !== undefined) {
@@ -106,7 +108,7 @@ export class ConversationsController {
         await currentUser(request);
       };
       await authorize();
-      return sendMessage(user.id, credential, { channelId, topic }, content, requestKey, attachment && { attachment, authorize });
+      return sendMessage(user.id, credential, { channelId, topic }, content, requestKey, attachments && { attachments, authorize });
     }
     const recipients = body.replyTo === undefined ? body.recipientIds ?? [body.recipientId]
       : await directRecipients(numberId(body.replyTo), credential);
@@ -125,7 +127,7 @@ export class ConversationsController {
     const others = externalIds.filter(id => id !== credential.externalId);
     await currentUser(request);
     return sendMessage(user.id, credential, others.length ? others : externalIds, content, requestKey,
-      attachment && { attachment, authorize: () => currentUser(request) });
+      attachments && { attachments, authorize: () => currentUser(request) });
   }
 
   @Get('messages/:id/files/:index')

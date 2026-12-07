@@ -7,8 +7,9 @@ type Message = { id: number; sender: string; content: string; topic: string; cha
   files: number[]; file_names?: string[]; conversation: Conversation | null };
 type Channel = { id: number; name: string; private: boolean };
 type Request = <T>(path: string, method?: string, data?: unknown, key?: string) => Promise<T>;
-type PendingMessage = { payload: string; file: File | null; key: string };
+type PendingMessage = { payload: string; files: File[]; key: string };
 const api = '/api/v1';
+const maxAttachments = 5;
 
 function merge(left: Message[], right: Message[]) {
   return [...new Map([...left, ...right].map(message => [message.id, message])).values()]
@@ -20,24 +21,27 @@ function conversationLabel({ participants }: Conversation) {
 }
 
 function messageRequest(form: HTMLFormElement, target: object, prior: PendingMessage | null) {
-  const file = (form.elements.namedItem('file') as HTMLInputElement).files?.item(0) ?? null;
+  const files = Array.from((form.elements.namedItem('file') as HTMLInputElement).files ?? []);
   const content = (form.elements.namedItem('content') as HTMLTextAreaElement).value;
-  if (!file && !content.trim()) return null;
+  if (!files.length && !content.trim()) return { notice: 'Введите сообщение или прикрепите файл.' };
+  if (files.length > maxAttachments) return { notice: 'Приложите не более пяти файлов.' };
   const data = { ...target, content: content.trim() ? content : '' };
-  const payload = JSON.stringify(file ? { ...data, filename: file.name } : data);
-  const pending = prior?.payload === payload && prior.file === file ? prior : { payload, file, key: crypto.randomUUID() };
-  if (!file) return { path: '/messages', body: data, pending };
+  const payload = JSON.stringify(files.length ? { ...data, filenames: files.map(file => file.name) } : data);
+  const pending = prior?.payload === payload && files.length === prior.files.length && files.every((file, i) => file === prior.files[i])
+    ? prior : { payload, files, key: crypto.randomUUID() };
+  if (!files.length) return { path: '/messages', body: data, pending };
   const body = new FormData();
-  body.set('file', file, 'upload');
+  for (const file of files) body.append('file', file, 'upload');
   body.set('payload', payload);
   return { path: '/messages/with-file', body, pending };
 }
 
 function AttachmentField({ disabled }: { disabled: boolean }) {
   return <div className="chat-choice">
-    <label htmlFor="chat-attachment">Файл</label>
-    <input id="chat-attachment" type="file" name="file" accept=".pdf,.docx,.txt" disabled={disabled} aria-describedby="chat-file-limits" />
-    <small id="chat-file-limits">PDF, DOCX или TXT до 5 МиБ</small>
+    <label htmlFor="chat-attachment">Файлы</label>
+    <input id="chat-attachment" type="file" name="file" multiple accept=".pdf,.docx,.xlsx,.pptx,.txt,.md"
+      disabled={disabled} aria-describedby="chat-file-limits" />
+    <small id="chat-file-limits">До 5 файлов по 5 МиБ. PDF, DOCX, XLSX, PPTX, TXT и MD.</small>
   </div>;
 }
 
@@ -120,7 +124,7 @@ export function Chats({ people, userId, request, fail, clearError }: {
     const recipientIds = Array.from(form.querySelectorAll<HTMLInputElement>('input[name="recipient"]:checked'), item => item.value);
     if (!selected && !recipientIds.length) { setNotice('Выберите хотя бы одного получателя.'); return; }
     const submission = messageRequest(form, selected ? { replyTo: selected.anchor } : { recipientIds }, pending.current);
-    if (!submission) { setNotice('Введите сообщение или прикрепите файл.'); return; }
+    if (submission.notice !== undefined) { setNotice(submission.notice); return; }
     pending.current = submission.pending;
     setSending(true);
     setNotice('');
@@ -207,7 +211,7 @@ function ChannelConversation({ channel, recent, request, fail, clearError }: {
     const destination = topic ?? (form.elements.namedItem('topic') as HTMLInputElement).value.trim();
     if (topic === null && !destination) { setNotice('Укажите название темы.'); return; }
     const submission = messageRequest(form, { channelId: channel.id, topic: destination }, pending.current);
-    if (!submission) { setNotice('Введите сообщение или прикрепите файл.'); return; }
+    if (submission.notice !== undefined) { setNotice(submission.notice); return; }
     pending.current = submission.pending;
     setSending(true);
     setNotice('');
