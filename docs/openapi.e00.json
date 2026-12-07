@@ -311,9 +311,11 @@
     },
     "/api/v1/channels/{id}/messages": {
       "get": {
-        "summary": "До 100 последних сообщений канала или выбранной темы",
+        "summary": "До 100 сообщений канала или выбранной темы",
         "parameters": [{"$ref": "#/components/parameters/ChatChannelId"},
-          {"name": "topic", "in": "query", "schema": {"type": "string", "maxLength": 60}}],
+          {"name": "topic", "in": "query", "schema": {"type": "string", "maxLength": 60}},
+          {"$ref": "#/components/parameters/ChatBefore"},
+          {"$ref": "#/components/parameters/ChatAround"}],
         "responses": {
           "200": {"description": "История", "content": {"application/json": {"schema": {"type": "array", "items": {"$ref": "#/components/schemas/Message"}}}}},
           "400": {"description": "Неверный запрос"},
@@ -380,14 +382,15 @@
     },
     "/api/v1/messages": {
       "get": {
-        "summary": "История и поиск по доступным сообщениям",
+        "summary": "История, поиск и непрочитанные по доступным сообщениям",
         "parameters": [
           {
             "name": "q",
             "in": "query",
             "required": false,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "maxLength": 100
             },
             "description": "Поисковый запрос"
           },
@@ -396,7 +399,10 @@
             "in": "query",
             "schema": { "type": "integer", "minimum": 1 },
             "description": "Идентификатор доступного сообщения личной или групповой беседы"
-          }
+          },
+          {"name": "unread", "in": "query", "schema": {"type": "string", "enum": ["true"]}},
+          {"$ref": "#/components/parameters/ChatBefore"},
+          {"$ref": "#/components/parameters/ChatAround"}
         ],
         "responses": {
           "200": {
@@ -630,6 +636,25 @@
         }
       }
     },
+    "/api/v1/messages/{id}/read": {
+      "post": {
+        "summary": "Отметить доступное сообщение прочитанным для текущего сотрудника",
+        "parameters": [
+          {"$ref": "#/components/parameters/PlatformOrigin"},
+          {"name": "id", "in": "path", "required": true, "schema": {"type": "integer", "minimum": 1}}
+        ],
+        "responses": {
+          "201": {"description": "Отметка сохранена", "content": {"application/json": {
+            "schema": {"type": "object", "required": ["status"], "properties": {"status": {"const": "ok"}}}
+          }}},
+          "400": {"description": "Некорректный идентификатор"},
+          "401": {"description": "Требуется активная сессия"},
+          "403": {"description": "Недопустимый Origin"},
+          "404": {"description": "Сообщение недоступно"},
+          "503": {"description": "Интеграция временно недоступна"}
+        }
+      }
+    },
     "/api/v1/messages/{id}/files/{index}": {
       "get": {
         "summary": "Скачать файл доступного сообщения",
@@ -704,9 +729,15 @@
     "/api/v1/events": {
       "get": {
         "summary": "Чатовые события текущей сессии",
+        "parameters": [
+          {"name": "Last-Event-ID", "in": "header", "schema": {"type": "integer", "minimum": 0},
+            "description": "Последний подтверждённый идентификатор сообщения для постраничного восстановления"},
+          {"name": "after", "in": "query", "schema": {"type": "integer", "minimum": 0},
+            "description": "Курсор при создании потока после возврата сети. При наличии Last-Event-ID используется заголовок."}
+        ],
         "responses": {
           "200": {
-            "description": "SSE. message содержит сообщение, cursor задаёт начальную позицию, channels-changed требует обновить список подписок и историю каналов.",
+            "description": "SSE. message содержит сообщение, cursor задаёт начальную позицию, ready завершает сверку, channels-changed требует обновить подписки, unread-changed требует обновить раздел непрочитанных.",
             "content": {
               "text/event-stream": {
                 "schema": {
@@ -1982,6 +2013,14 @@
   },
   "components": {
     "parameters": {
+      "ChatBefore": {
+        "name": "before", "in": "query", "schema": {"type": "integer", "minimum": 1},
+        "description": "Сообщения строго раньше указанного ID. Несовместимо с around."
+      },
+      "ChatAround": {
+        "name": "around", "in": "query", "schema": {"type": "integer", "minimum": 1},
+        "description": "История вокруг указанного доступного сообщения. Для личной или групповой беседы требуется conversation."
+      },
       "ChatChannelId": {"name": "id", "in": "path", "required": true, "schema": {"type": "integer", "minimum": 1}},
       "PlatformOrigin": {"name": "Origin", "in": "header", "required": true, "schema": {"type": "string"}}
     },
@@ -2484,6 +2523,7 @@
             "type": "string"
           },
           "channel_id": {"type": ["integer", "null"], "minimum": 1},
+          "unread": {"type": "boolean"},
           "topic": {
             "type": "string"
           },
@@ -2513,6 +2553,7 @@
           "sender_id",
           "sender",
           "channel_id",
+          "unread",
           "topic",
           "content",
           "files",

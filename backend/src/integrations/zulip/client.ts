@@ -7,7 +7,7 @@ import { chatTransferTimeout, fetchUpstream, safeAttachmentName } from '../../ht
 
 type Credential = { email: string; key: string };
 export type Message = { id: number; sender_full_name: string; sender_id: number; content: string; subject: string;
-  stream_id?: number; display_recipient?: string | { id: number; full_name: string }[] };
+  flags?: string[]; stream_id?: number; display_recipient?: string | { id: number; full_name: string }[] };
 type Subscription = { stream_id: number; name: string; invite_only: boolean };
 const origin = () => {
   if (!process.env.ZULIP_ORIGIN) throw new ServiceUnavailableException('Zulip не настроен');
@@ -96,8 +96,10 @@ export async function provision(userId: string, email: string, name: string, pas
 
 export async function queue(credential: Credential) {
   return zulip<{ queue_id: string; last_event_id: number }>('register', credential, {
-    method: 'POST', body: new URLSearchParams({ event_types: '["message","subscription"]', apply_markdown: 'false',
-      allow_empty_topic_name: 'true' })
+    method: 'POST', body: new URLSearchParams({
+      event_types: '["message","subscription","update_message_flags"]', fetch_event_types: '[]',
+      apply_markdown: 'false', allow_empty_topic_name: 'true'
+    })
   });
 }
 
@@ -115,20 +117,40 @@ export async function subscribedMessages(credential: Credential, messages: Messa
   return messages.filter(message => message.stream_id === undefined || ids.has(message.stream_id));
 }
 
-export async function history(credential: Credential, search?: string, recipients?: number[],
-  channel?: { id: number; topic?: string }) {
-  const params = new URLSearchParams({ anchor: 'newest', num_before: '100', num_after: '0', apply_markdown: 'false',
-    allow_empty_topic_name: 'true' });
+type HistoryQuery = { search?: string; recipients?: number[]; channel?: { id: number; topic?: string };
+  before?: number; around?: number; unread?: boolean };
+
+function messageRange(anchor: number | 'newest', before: number, after: number, includeAnchor = false) {
+  return new URLSearchParams({ anchor: String(anchor), num_before: String(before), num_after: String(after),
+    include_anchor: String(includeAnchor), apply_markdown: 'false', allow_empty_topic_name: 'true' });
+}
+
+export async function history(credential: Credential, { search, recipients, channel, before, around, unread }: HistoryQuery = {}) {
+  const params = around === undefined ? messageRange(before ?? 'newest', 100, 0) : messageRange(around, 49, 50, true);
   const narrow = [];
   if (search) narrow.push({ operator: 'search', operand: search });
   if (recipients) narrow.push({ operator: 'dm', operand: recipients });
   if (channel) narrow.push({ operator: 'channel', operand: channel.id });
   if (channel?.topic !== undefined) narrow.push({ operator: 'topic', operand: channel.topic });
+  if (unread) narrow.push({ operator: 'is', operand: 'unread' });
   if (narrow.length) params.set('narrow', JSON.stringify(narrow));
-  const { messages } = await zulip<{ messages: Message[] }>('messages?' + params, credential);
-  if (!channel) return subscribedMessages(credential, messages);
-  await requireSubscription(credential, channel.id);
-  return messages.filter(message => message.stream_id === channel.id);
+  for (;;) {
+    const { messages, found_oldest } = await zulip<{ messages: Message[]; found_oldest: boolean }>('messages?' + params, credential);
+    if (channel) {
+      await requireSubscription(credential, channel.id);
+      return messages.filter(message => message.stream_id === channel.id);
+    }
+    const visible = await subscribedMessages(credential, messages);
+    if (visible.length || !messages.length || found_oldest || around !== undefined) return visible;
+    params.set('anchor', String(messages[0].id));
+  }
+}
+
+export async function recoveryPage(credential: Credential, cursor: number, signal: AbortSignal) {
+  const { messages, found_newest } = await zulip<{ messages: Message[]; found_newest: boolean }>(
+    'messages?' + messageRange(cursor, 0, 100), credential, { signal: AbortSignal.any([signal, AbortSignal.timeout(75_000)]) }
+  );
+  return { messages, foundNewest: found_newest };
 }
 
 export async function revokeZulip(externalId: string) {
@@ -209,7 +231,8 @@ export function messageView(message: Message) {
   return {
     id: message.id, sender_id: message.sender_id, sender: message.sender_full_name,
     channel_id: message.stream_id ?? null,
-    topic: message.subject, content: message.content.replace(fileLink, '').replace(/\/user_uploads\/[^\s)]+/g, 'вложение'),
+    topic: message.subject, unread: message.flags?.includes('read') === false,
+    content: message.content.replace(fileLink, '').replace(/\/user_uploads\/[^\s)]+/g, 'вложение'),
     files: files.map((_, index) => index + 1), file_names: files.map(file => file.filename),
     conversation: members ? { key: members.map(member => member.id).join(','),
       participants: members.map(member => member.full_name) } : null

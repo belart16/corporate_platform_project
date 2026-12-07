@@ -18,8 +18,8 @@ test('history and message details require a current channel subscription', async
   });
 
   assert.equal((await visibleMessage(21, member)).id, 21);
-  assert.deepEqual((await history(member, 'Материалы')).map(item => item.id), [21, 22]);
+  assert.deepEqual((await history(member, { search: 'Материалы' })).map(item => item.id), [21, 22]);
   subscribed = false;
   await assert.rejects(visibleMessage(21, member), { status: 404 });
-  assert.deepEqual((await history(member, 'Материалы')).map(item => item.id), [22]);
+  assert.deepEqual((await history(member, { search: 'Материалы' })).map(item => item.id), [22]);
 });

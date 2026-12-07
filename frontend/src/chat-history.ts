@@ -1,0 +1,57 @@
+import { useEffect, useRef, useState } from 'react';
+
+export type Conversation = { key: string; participants: string[] };
+export type Message = { id: number; sender: string; content: string; topic: string; channel_id: number | null;
+  unread: boolean; files: number[]; file_names?: string[]; conversation: Conversation | null };
+export type Request = <T>(path: string, method?: string, data?: unknown, key?: string) => Promise<T>;
+
+export function merge(left: Message[], right: Message[]) {
+  return [...new Map([...left, ...right].map(message => [message.id, message])).values()].sort((a, b) => a.id - b.id);
+}
+
+export function messageUrl(path: string, params: Record<string, string | number | undefined>) {
+  const query = new URLSearchParams();
+  for (const [field, value] of Object.entries(params)) if (value !== undefined) query.set(field, String(value));
+  return query.size ? path + '?' + query : path;
+}
+
+const empty: Message[] = [];
+
+export function useMessagePage(url: string | undefined, request: Request, fail: (error: unknown) => void, refresh = 0, access = 0, offline = false) {
+  const [page, setPage] = useState<{ url: string; access: number; items: Message[]; oldest: boolean }>();
+  const [busy, setBusy] = useState(false);
+  const revision = useRef(0);
+
+  useEffect(() => {
+    const version = ++revision.current;
+    if (!url) { setPage(undefined); setBusy(false); return; }
+    if (offline) { setBusy(false); return; }
+    setBusy(true);
+    void request<Message[]>(url).then(items => {
+      if (version === revision.current) {
+        setPage({ url, access, items, oldest: !items.length });
+      }
+    }).catch(error => {
+      if (version === revision.current) { setPage(undefined); fail(error); }
+    }).finally(() => { if (version === revision.current) setBusy(false); });
+    return () => { revision.current++; };
+  }, [url, request, fail, refresh, access, offline]);
+
+  const current = page?.url === url && page?.access === access ? page : undefined;
+  const items = current?.items ?? empty;
+  async function older() {
+    if (!url || !items.length || busy || offline) return;
+    const version = revision.current;
+    const query = new URL(url, location.origin);
+    query.searchParams.delete('around');
+    query.searchParams.set('before', String(items[0].id));
+    setBusy(true);
+    try {
+      const previous = await request<Message[]>(query.pathname + query.search);
+      if (version === revision.current) setPage({ url, access, items: merge(previous, items), oldest: !previous.length });
+    } catch (error) {
+      if (version === revision.current) fail(error);
+    } finally { if (version === revision.current) setBusy(false); }
+  }
+  return { items, busy, older, hasOlder: Boolean(!offline && items.length && !current?.oldest) };
+}

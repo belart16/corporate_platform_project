@@ -52,7 +52,7 @@ try {
   if (testChat.author && testChat.sender && testChat.recipient) {
     const author = await individual(testChat.author);
     const marker = 'Материалы закрытого чата E00';
-    if (!(await history(author, marker)).some(message => message.content.includes(marker))) {
+    if (!(await history(author, { search: marker })).some(message => message.content.includes(marker))) {
       const upload = new FormData();
       upload.append('file', new Blob(['Синтетическое вложение Zulip.']), 'e00.txt');
       const file = await zulip<{ uri: string }>('user_uploads', author, { method: 'POST', body: upload });

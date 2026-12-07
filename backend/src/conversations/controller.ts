@@ -9,11 +9,17 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { currentUser, requireTechnician } from '../auth/session.js';
 import { db, transaction } from '../db.js';
 import { chatAttachmentLimit, downloadChatFile, fields, numberId, text, uuid } from '../http.js';
-import { directRecipients, fileFor, history, individual, messageView, queue, requireSubscription, subscribedMessages,
-  subscriptions, visibleMessage, zulip, type Message } from '../integrations/zulip/client.js';
+import { directRecipients, fileFor, history, individual, messageView, requireSubscription,
+  subscriptions, visibleMessage, zulip } from '../integrations/zulip/client.js';
 import { sendMessage } from './send.js';
 import { chatAttachmentCount, ChatUploadGuard, uploadPayload, type ChatAttachment } from './attachment.js';
 import { chatAttachmentStorage } from './attachment-storage.js';
+import { chatEvents } from './events.js';
+
+function historyPosition(before: unknown, around: unknown) {
+  if (before !== undefined && around !== undefined) throw new BadRequestException('Укажите одну позицию в истории');
+  return { before: before === undefined ? undefined : numberId(before), around: around === undefined ? undefined : numberId(around) };
+}
 
 @Controller('api/v1')
 export class ConversationsController {
@@ -48,22 +54,32 @@ export class ConversationsController {
   }
 
   @Get('channels/:id/messages')
-  async channelHistory(@Req() request: IncomingMessage, @Param('id') rawId: string, @Query('topic') name?: string) {
+  async channelHistory(@Req() request: IncomingMessage, @Param('id') rawId: string, @Query('topic') name?: string,
+    @Query('before') before?: string, @Query('around') around?: string) {
     const id = numberId(rawId);
     const credential = await individual((await currentUser(request)).id);
     await requireSubscription(credential, id);
     const topic = name === undefined || name === '' ? name : text(name, 60).trim();
-    const messages = await history(credential, undefined, undefined, { id, topic });
+    const position = historyPosition(before, around);
+    const messages = await history(credential, { channel: { id, topic }, ...position });
+    if (position.around !== undefined && !messages.some(message => message.id === position.around)) throw new NotFoundException();
     await currentUser(request);
     return messages.map(messageView);
   }
 
   @Get('messages')
-  async history(@Req() request: IncomingMessage, @Query('q') search?: string, @Query('conversation') conversation?: string) {
+  async history(@Req() request: IncomingMessage, @Query('q') search?: string, @Query('conversation') conversation?: string,
+    @Query('before') before?: string, @Query('around') around?: string, @Query('unread') unread?: string) {
     const user = await currentUser(request);
     const credential = await individual(user.id);
+    const position = historyPosition(before, around);
+    if ((unread !== undefined && unread !== 'true') || (position.around !== undefined && conversation === undefined)) {
+      throw new BadRequestException('Неверные параметры истории');
+    }
     const recipients = conversation === undefined ? undefined : await directRecipients(numberId(conversation), credential);
-    const messages = await history(credential, search ? text(search, 100) : undefined, recipients);
+    const messages = await history(credential, { search: search ? text(search, 100) : undefined, recipients, ...position,
+      unread: unread === 'true' });
+    if (position.around !== undefined && !messages.some(message => message.id === position.around)) throw new NotFoundException();
     await currentUser(request);
     return messages.map(messageView);
   }
@@ -74,6 +90,18 @@ export class ConversationsController {
     const message = await visibleMessage(numberId(id), await individual(user.id));
     await currentUser(request);
     return messageView(message);
+  }
+
+  @Post('messages/:id/read')
+  async read(@Req() request: IncomingMessage, @Param('id') rawId: string) {
+    const id = numberId(rawId);
+    const credential = await individual((await currentUser(request)).id);
+    await visibleMessage(id, credential);
+    await currentUser(request);
+    await zulip('messages/flags', credential, { method: 'POST',
+      body: new URLSearchParams({ messages: JSON.stringify([id]), op: 'add', flag: 'read' })
+    });
+    return { status: 'ok' };
   }
 
   @Post('messages')
@@ -151,63 +179,8 @@ export class ConversationsController {
   }
 
   @Get('events')
-  async events(@Req() request: IncomingMessage, @Res() response: ServerResponse) {
-    const user = await currentUser(request);
-    const credential = await individual(user.id);
-    let active = await queue(credential);
-    let cursor = /^\d+$/.test(String(request.headers['last-event-id']))
-      ? Number(request.headers['last-event-id']) : undefined;
-    const emit = (message: Message) => {
-      response.write(`id: ${message.id}\nevent: message\ndata: ${JSON.stringify(messageView(message))}\n\n`);
-      cursor = Math.max(cursor ?? 0, message.id);
-    };
-    try {
-      await currentUser(request);
-      response.writeHead(200, {
-        'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'private, no-store', 'X-Accel-Buffering': 'no'
-      });
-      response.write(': connected\n\n');
-      // shortcut: the E00 history window is bounded to 100 messages; paginate from the cursor for E02.
-      const recent = await history(credential);
-      await currentUser(request);
-      if (cursor === undefined) {
-        cursor = recent.at(-1)?.id ?? 0;
-        response.write(`id: ${cursor}\nevent: cursor\ndata: {}\n\n`);
-      } else {
-        for (const message of recent) if (message.id > cursor) emit(message);
-      }
-      while (!response.destroyed) {
-        const query = new URLSearchParams({ queue_id: active.queue_id, last_event_id: String(active.last_event_id) });
-        const result = await zulip<{ code?: string; events: { id: number; type: string; op?: string; message?: Message }[] }>(
-          'events?' + query, credential
-        );
-        if (response.destroyed) break;
-        await currentUser(request);
-        if (result.code === 'BAD_EVENT_QUEUE_ID') {
-          active = await queue(credential);
-          response.write('event: channels-changed\ndata: {}\n\n');
-          const messages = await history(credential);
-          await currentUser(request);
-          for (const message of messages) if (message.id > cursor!) emit(message);
-          continue;
-        }
-        if (result.events.some(event => event.type === 'subscription' && (event.op === 'add' || event.op === 'remove'))) {
-          response.write('event: channels-changed\ndata: {}\n\n');
-        }
-        const messages = await subscribedMessages(credential, result.events.flatMap(event => event.message ? [event.message] : []));
-        await currentUser(request);
-        for (const message of messages) if (message.id > cursor!) emit(message);
-        active.last_event_id = result.events.at(-1)?.id ?? active.last_event_id;
-        response.write(': heartbeat\n\n');
-      }
-    } catch (error) {
-      if (!response.headersSent) throw error;
-      // Reconnect through a fresh authenticated SSE request.
-    } finally {
-      if (response.headersSent) response.end();
-      const query = new URLSearchParams({ queue_id: active.queue_id });
-      await zulip('events?' + query, credential, { method: 'DELETE' }).catch(() => undefined);
-    }
+  events(@Req() request: IncomingMessage, @Res() response: ServerResponse, @Query('after') after?: string) {
+    return chatEvents(request, response, after);
   }
 
   @Post('users/:id/deactivate')

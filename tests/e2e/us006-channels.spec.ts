@@ -167,8 +167,18 @@ test('US-006 управление закрытым каналом, темы и �
       await expect(bPage.locator(`a[href="${path}"]`)).toContainText(data.filenames[index]);
     }
 
+    const search = bPage.getByRole('searchbox', { name: 'Поиск по сообщениям' });
+    await search.fill(data.content);
+    await bPage.getByRole('button', { name: 'Найти', exact: true }).click();
+    const found = bPage.getByRole('region', { name: 'Результаты поиска' }).getByText(data.content, { exact: true });
+    await expect(found).toBeVisible();
+    expect(await (await b.api.get('/api/v1/messages?unread=true')).json())
+      .toContainEqual(expect.objectContaining({ id: fileMessage }));
+
     await aPage.getByRole('button', { name: 'Исключить Исполнитель' }).click();
     await expect(aPage.getByRole('button', { name: 'Исключить Исполнитель' })).toHaveCount(0);
+    await expect(found).toHaveCount(0);
+    await bPage.getByRole('button', { name: 'Вернуться в чат' }).click();
     await expect(bPage.getByRole('option', { name: name + ' · закрытый' })).toHaveCount(0);
     await expect(bPage.getByText(message, { exact: true })).toHaveCount(0);
     expect(await listed(b.api)).not.toContain(id);
@@ -179,6 +189,9 @@ test('US-006 управление закрытым каналом, темы и �
       expect((await observer.api.post('/api/v1/messages', { data: { channelId: id, topic, content: 'Проверка отказа' } })).status()).toBe(404);
       expect((await observer.api.post(upload, { headers, multipart: batch() })).status()).toBe(404);
       expect(await (await observer.api.get('/api/v1/messages?q=' + suffix)).json()).toEqual([]);
+      expect(await (await observer.api.get('/api/v1/messages?unread=true')).json())
+        .not.toContainEqual(expect.objectContaining({ id: fileMessage }));
+      expect((await observer.api.post(detail + '/read')).status()).toBe(404);
     }
     const later = await a.api.post('/api/v1/messages', { data: { channelId: id, topic, content: hidden } });
     expect(later.status()).toBe(201);
