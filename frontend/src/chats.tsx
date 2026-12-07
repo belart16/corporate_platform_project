@@ -104,7 +104,8 @@ export function Chats({ people, userId, request, fail, clearError }: {
   const [results, setResults] = useState<'search' | 'unread'>();
   const [search, setSearch] = useState('');
   const [refresh, setRefresh] = useState(0);
-  const [resultRefresh, setResultRefresh] = useState(0);
+  const [searchRefresh, setSearchRefresh] = useState(0);
+  const [unreadRefresh, setUnreadRefresh] = useState(0);
   const [access, setAccess] = useState(0);
   const [connection, setConnection] = useState<'connecting' | 'ready' | 'reconnecting'>('connecting');
   const [sending, setSending] = useState(false);
@@ -116,15 +117,16 @@ export function Chats({ people, userId, request, fail, clearError }: {
   const direct = useMessagePage(selected && messageUrl('/messages', { conversation: selected.anchor, around: focus?.id }),
     request, fail, refresh, 0, offline);
   const resultPage = useMessagePage(results === 'search' ? messageUrl('/messages', { q: search }) :
-    results === 'unread' ? '/messages?unread=true' : undefined, request, fail, resultRefresh, access, offline);
+    results === 'unread' ? '/messages?unread=true' : undefined, request, fail,
+    results === 'unread' ? unreadRefresh : searchRefresh, access, offline);
 
   useEffect(() => {
     let active = true;
     let revision = 0;
     let updateUnread: ReturnType<typeof setTimeout>;
-    const refreshResults = () => {
+    const refreshUnread = () => {
       clearTimeout(updateUnread);
-      updateUnread = setTimeout(() => setResultRefresh(value => value + 1), 150);
+      updateUnread = setTimeout(() => setUnreadRefresh(value => value + 1), 150);
     };
     const clearChannels = () => {
       revision++;
@@ -155,21 +157,21 @@ export function Chats({ people, userId, request, fail, clearError }: {
         cursor = event.lastEventId;
         const message = JSON.parse(event.data) as Message;
         setIncoming(items => merge(items, [message]));
-        if (message.unread) refreshResults();
+        if (message.unread) refreshUnread();
       });
       events.addEventListener('ready', () => {
         void refreshChannels();
         setConnection('ready');
         setRefresh(value => value + 1);
-        refreshResults();
+        refreshUnread();
       });
       events.addEventListener('error', reconnecting);
       events.addEventListener('channels-changed', () => {
         clearChannels();
         void refreshChannels();
-        refreshResults();
+        refreshUnread();
       });
-      events.addEventListener('unread-changed', refreshResults);
+      events.addEventListener('unread-changed', refreshUnread);
     };
     window.addEventListener('offline', disconnect);
     window.addEventListener('online', connect);
@@ -201,7 +203,7 @@ export function Chats({ people, userId, request, fail, clearError }: {
 
   async function markAsRead(message: Message) {
     await request(`/messages/${message.id}/read`, 'POST');
-    setResultRefresh(value => value + 1);
+    setUnreadRefresh(value => value + 1);
   }
 
   async function openMessage(message: Message) {
@@ -244,7 +246,7 @@ export function Chats({ people, userId, request, fail, clearError }: {
       <form role="search" className="actions" onSubmit={event => {
         event.preventDefault();
         const query = String(new FormData(event.currentTarget).get('query') ?? '').trim();
-        if (query) { setSearch(query); setResults('search'); setResultRefresh(value => value + 1); }
+        if (query) { setSearch(query); setResults('search'); setSearchRefresh(value => value + 1); }
       }}>
         <input aria-label="Поиск по сообщениям" type="search" name="query" maxLength={100} required placeholder="Поиск по сообщениям" />
         <button type="submit">Найти</button>

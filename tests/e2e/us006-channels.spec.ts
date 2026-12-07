@@ -175,8 +175,16 @@ test('US-006 управление закрытым каналом, темы и �
     expect(await (await b.api.get('/api/v1/messages?unread=true')).json())
       .toContainEqual(expect.objectContaining({ id: fileMessage }));
 
-    await aPage.getByRole('button', { name: 'Исключить Исполнитель' }).click();
-    await expect(aPage.getByRole('button', { name: 'Исключить Исполнитель' })).toHaveCount(0);
+    await directorPage.getByRole('button', { name: 'Чаты', exact: true }).click();
+    await expect(directorPage.getByLabel('Канал', { exact: true }).getByRole('option', { name: name + ' · закрытый' })).toHaveCount(0);
+    await directorPage.getByText('Управление каналами', { exact: true }).click();
+    await directorPage.getByLabel('Канал для управления').selectOption(String(id));
+    const exclude = directorPage.getByRole('button', { name: 'Исключить Исполнитель' });
+    await expect(exclude).toBeVisible();
+    await exclude.click();
+    await expect(exclude).toHaveCount(0);
+    expect(await listed(director.api)).not.toContain(id);
+    expect((await director.api.get(detail)).status()).toBe(404);
     await expect(found).toHaveCount(0);
     await bPage.getByRole('button', { name: 'Вернуться в чат' }).click();
     await expect(bPage.getByRole('option', { name: name + ' · закрытый' })).toHaveCount(0);

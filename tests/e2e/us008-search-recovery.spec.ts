@@ -105,9 +105,24 @@ test('US-008 поиск, непрочитанное и восстановлен�
     await page.reload();
     await page.getByRole('button', { name: 'Непрочитанные', exact: true }).click();
     await expect(page.getByText('Сообщение из long polling ' + token, { exact: true })).toBeVisible();
-    await search.fill('Контрольная точка ' + token);
+    await search.fill(token);
     await page.getByRole('button', { name: 'Найти', exact: true }).click();
     const target = page.getByRole('listitem').filter({ hasText: 'Контрольная точка ' + token });
+    await page.getByRole('button', { name: 'Загрузить предыдущие' }).click();
+    await expect(target).toBeVisible();
+    const nextSearch = page.waitForRequest(request => {
+      const url = new URL(request.url());
+      return url.pathname === '/api/v1/messages' && url.searchParams.get('q') === token && !url.searchParams.has('before');
+    }, { timeout: 1_500 }).then(() => true, error => {
+      if (error.name !== 'TimeoutError') throw error;
+      return false;
+    });
+    await send('Новое сообщение вне текущего поискового запроса ' + randomUUID());
+    expect(await nextSearch).toBe(false);
+    await expect(target).toBeVisible();
+
+    await search.fill('Контрольная точка ' + token);
+    await page.getByRole('button', { name: 'Найти', exact: true }).click();
     await target.getByRole('button', { name: 'Открыть сообщение' }).click();
     await expect(page.locator(`[data-message-id="${baseline}"]`)).toBeVisible();
     await expect.poll(async () => (await (await b.api.get(`/api/v1/messages/${baseline}`)).json()).unread).toBe(false);
