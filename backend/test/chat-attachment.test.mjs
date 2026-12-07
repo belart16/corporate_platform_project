@@ -3,19 +3,19 @@ import test from 'node:test';
 import { uploadPayload } from '../dist/conversations/attachment.js';
 import { messageView, uploadChatFile } from '../dist/integrations/zulip/client.js';
 
-const upload = (filename, buffer) => uploadPayload({ payload: JSON.stringify({ filename, content: '' }) }, [{ buffer }]).attachments[0];
+const upload = async (filename, buffer) => (await uploadPayload({ payload: JSON.stringify({ filename, content: '' }) }, [new Blob([buffer])])).attachments[0];
 
-test('attachment type uses bytes and a safe display name', () => {
-  assert.equal(upload('Отчёт [тест].pdf', Buffer.from('%PDF-1.7\n')).filename, 'Отчёт _тест_.pdf');
-  assert.equal(upload('Документ.txt', Buffer.from('Кириллица', 'utf8')).mime, 'text/plain');
-  assert.equal(upload('Инструкция.md', Buffer.from('# Кириллица', 'utf8')).mime, 'text/markdown');
-  assert.throws(() => upload('photo.pdf', Buffer.from('%PDF-1.7', 'ascii').map(byte => byte | 0x80)), { status: 415 });
-  assert.throws(() => upload('binary.txt', Buffer.from([0xff, 0x00])), { status: 415 });
-  assert.throws(() => upload('page.html', Buffer.from('<p>text</p>')), { status: 415 });
-  assert.throws(() => upload('empty.txt', Buffer.alloc(0)), { status: 400 });
+test('attachment type uses bytes and a safe display name', async () => {
+  assert.equal((await upload('Отчёт [тест].pdf', Buffer.from('%PDF-1.7\n'))).filename, 'Отчёт _тест_.pdf');
+  assert.equal((await upload('Документ.txt', Buffer.from('Кириллица'))).file.type, 'text/plain');
+  assert.equal((await upload('Инструкция.md', Buffer.from('# Кириллица'))).file.type, 'text/markdown');
+  await assert.rejects(upload('photo.pdf', Buffer.from('%PDF-1.7', 'ascii').map(byte => byte | 0x80)), { status: 415 });
+  await assert.rejects(upload('binary.txt', Buffer.from([0xff, 0x00])), { status: 415 });
+  await assert.rejects(upload('page.html', Buffer.from('<p>text</p>')), { status: 415 });
+  await assert.rejects(upload('empty.txt', Buffer.alloc(0)), { status: 400 });
 });
 
-test('Office formats require the respective document part and content-type entries in the ZIP directory', () => {
+test('Office formats require the respective document part and content-type entries in the ZIP directory', async () => {
   const zip = filenames => {
     const local = Buffer.from([0x50, 0x4b, 0x03, 0x04]);
     const directory = Buffer.concat(filenames.map(filename => {
@@ -33,20 +33,20 @@ test('Office formats require the respective document part and content-type entri
     end.writeUInt32LE(local.length, 16);
     return Buffer.concat([local, directory, end]);
   };
-  assert.match(upload('word.docx', zip(['[Content_Types].xml', 'word/document.xml'])).mime, /wordprocessingml\.document$/);
-  assert.match(upload('table.xlsx', zip(['[Content_Types].xml', 'xl/workbook.xml'])).mime, /spreadsheetml\.sheet$/);
-  assert.match(upload('slides.pptx', zip(['[Content_Types].xml', 'ppt/presentation.xml'])).mime, /presentationml\.presentation$/);
-  assert.throws(() => upload('table.xlsx', zip(['[Content_Types].xml', 'ppt/presentation.xml'])), { status: 415 });
-  assert.throws(() => upload('excel.docx', zip(['[Content_Types].xml', 'xl/workbook.xml'])), { status: 415 });
-  assert.throws(() => upload('truncated.docx', zip(['word/document.xml']).subarray(0, -1)), { status: 415 });
+  assert.match((await upload('word.docx', zip(['[Content_Types].xml', 'word/document.xml']))).file.type, /wordprocessingml\.document$/);
+  assert.match((await upload('table.xlsx', zip(['[Content_Types].xml', 'xl/workbook.xml']))).file.type, /spreadsheetml\.sheet$/);
+  assert.match((await upload('slides.pptx', zip(['[Content_Types].xml', 'ppt/presentation.xml']))).file.type, /presentationml\.presentation$/);
+  await assert.rejects(upload('table.xlsx', zip(['[Content_Types].xml', 'ppt/presentation.xml'])), { status: 415 });
+  await assert.rejects(upload('excel.docx', zip(['[Content_Types].xml', 'xl/workbook.xml'])), { status: 415 });
+  await assert.rejects(upload('truncated.docx', zip(['word/document.xml']).subarray(0, -1)), { status: 415 });
 });
 
-test('each attachment must have exactly one name and the whole list is validated', () => {
+test('each attachment must have exactly one name and the whole list is validated', async () => {
   const payload = data => ({ payload: JSON.stringify(data) });
-  const file = { buffer: Buffer.from('Текст') };
-  assert.throws(() => uploadPayload(payload({ filename: 'old.txt', filenames: ['new.txt'] }), [file]), { status: 400 });
-  assert.throws(() => uploadPayload(payload({ filenames: ['one.txt'] }), [file, file]), { status: 400 });
-  assert.throws(() => uploadPayload(payload({ filenames: ['one.txt', 'wrong.pptx'] }), [file, file]), { status: 415 });
+  const file = new Blob(['Текст']);
+  await assert.rejects(uploadPayload(payload({ filename: 'old.txt', filenames: ['new.txt'] }), [file]), { status: 400 });
+  await assert.rejects(uploadPayload(payload({ filenames: ['one.txt'] }), [file, file]), { status: 400 });
+  await assert.rejects(uploadPayload(payload({ filenames: ['one.txt', 'wrong.pptx'] }), [file, file]), { status: 415 });
 });
 
 test('attachment names and indices are available while internal URLs are stripped', () => {
@@ -61,12 +61,13 @@ test('attachment names and indices are available while internal URLs are strippe
 test('Zulip storage uses an ASCII name and the message keeps the Unicode display name', async t => {
   process.env.ZULIP_ORIGIN = 'http://zulip.example.test';
   let url = '/user_uploads/1/4e/token/attachment.txt';
-  t.mock.method(globalThis, 'fetch', async (_path, request) => {
-    assert.equal(request.body.get('file').name, 'attachment.txt');
+  t.mock.method(globalThis, 'fetch', async (path, request) => {
+    assert.ok(path.endsWith('/api/v1/tus'));
+    assert.match(request.headers.get('Upload-Metadata'), new RegExp('^filename ' + Buffer.from('attachment.txt').toString('base64')));
     return Response.json({ url });
   });
   const credential = { email: 'person-a@example.test', key: 'test' };
-  const file = upload('Документ.txt', Buffer.from('текст'));
+  const file = await upload('Документ.txt', Buffer.from('текст'));
   assert.equal(await uploadChatFile(credential, file), '[Документ.txt](/user_uploads/1/4e/token/attachment.txt)');
   url = 'http://other.example.test/user_uploads/1/4e/token/Документ.txt';
   await assert.rejects(uploadChatFile(credential, file), { status: 503 });

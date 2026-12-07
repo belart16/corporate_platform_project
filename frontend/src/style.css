@@ -55,6 +55,10 @@ a { color: #155e63; }
 .chats :is(select, fieldset) { min-width: 0; max-width: 100%; }
 .chats input[type='file'] { min-width: 0; max-width: 100%; }
 .chats .entries a { display: block; width: fit-content; max-width: 100%; overflow-wrap: anywhere; }
+.selected-attachments { list-style: none; padding: 0; margin: 0; }
+.selected-attachments li { display: flex; align-items: center; justify-content: space-between; gap: .75rem; padding: .4rem 0; }
+.selected-attachments li > div { min-width: 0; overflow-wrap: anywhere; }
+.selected-attachments small { display: block; }
 .chats :is(.meta, .check) { overflow-wrap: anywhere; }
 [role="alert"] { color: #80251d; margin-block: .75rem; }
 .staff-actions { display: flex; flex-wrap: wrap; align-items: end; gap: .55rem; }

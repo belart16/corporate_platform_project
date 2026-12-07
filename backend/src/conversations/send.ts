@@ -24,9 +24,16 @@ export async function sendMessage(userId: string, credential: { email: string; k
   if (upload?.attachments.length === 1) {
     const [file] = upload.attachments;
     // Keep retries of single-file sends from the previous build compatible.
-    hash.update(JSON.stringify(file.filename)).update(file.buffer);
+    hash.update(JSON.stringify(file.filename));
+    for await (const chunk of file.file.stream()) hash.update(chunk);
   } else if (upload) {
-    hash.update(JSON.stringify(upload.attachments.map(file => [file.filename, createHash('sha256').update(file.buffer).digest('hex')])));
+    const files: [string, string][] = [];
+    for (const { filename, file } of upload.attachments) {
+      const fileHash = createHash('sha256');
+      for await (const chunk of file.stream()) fileHash.update(chunk);
+      files.push([filename, fileHash.digest('hex')]);
+    }
+    hash.update(JSON.stringify(files));
   }
   const digest = hash.digest('hex');
   const reserved = await db.query(`INSERT INTO chat_send (user_id, request_key, request_hash) VALUES ($1, $2, $3)

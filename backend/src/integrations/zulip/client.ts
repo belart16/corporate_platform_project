@@ -3,7 +3,7 @@ import { createHmac } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { unseal, seal } from '../../auth/crypto.js';
 import { db, transaction } from '../../db.js';
-import { fetchUpstream, safeAttachmentName } from '../../http.js';
+import { chatTransferTimeout, fetchUpstream, safeAttachmentName } from '../../http.js';
 
 type Credential = { email: string; key: string };
 export type Message = { id: number; sender_full_name: string; sender_id: number; content: string; subject: string;
@@ -169,7 +169,9 @@ export async function fileFor(messageId: number, index: number, credential: Cred
   if (temporary.origin !== origin() || !temporary.pathname.startsWith('/user_uploads/temporary/')) {
     throw new NotFoundException();
   }
-  const response = await fetchUpstream(temporary.origin, temporary.pathname + temporary.search);
+  const response = await fetchUpstream(temporary.origin, temporary.pathname + temporary.search, {
+    signal: AbortSignal.timeout(chatTransferTimeout)
+  });
   if (!response.ok) throw new NotFoundException();
   return { response, filename, authorize: async () => {
     const current = await visibleMessage(messageId, credential);
@@ -181,16 +183,19 @@ const uploadPath = /\/user_uploads\/\d+\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+\/[A-Za-z
 const fileLink = new RegExp(String.raw`(?:!?\[([^\[\]\r\n]*)\]|\])\((${uploadPath.source})\)`, 'g');
 const validUploadPath = new RegExp(`^${uploadPath.source}$`);
 
-export async function uploadChatFile(credential: Credential, file: { filename: string; mime: string; buffer: Buffer }) {
-  const body = new FormData();
+export async function uploadChatFile(credential: Credential, { filename, file }: { filename: string; file: Blob }) {
   // Zulip 13.3 does not grant message recipients access to links with URL-encoded Unicode paths.
-  const storageName = 'attachment' + file.filename.slice(file.filename.lastIndexOf('.')).toLowerCase();
-  body.append('file', new Blob([new Uint8Array(file.buffer)], { type: file.mime }), storageName);
-  const response = await zulip<{ url: string }>('user_uploads', credential, { method: 'POST', body });
+  const storageName = 'attachment' + filename.slice(filename.lastIndexOf('.')).toLowerCase();
+  const response = await zulip<{ url: string }>('tus', credential, {
+    method: 'POST', body: file, signal: AbortSignal.timeout(chatTransferTimeout), headers: {
+      'Content-Type': 'application/offset+octet-stream', 'Tus-Resumable': '1.0.0', 'Upload-Length': String(file.size),
+      'Upload-Metadata': `filename ${Buffer.from(storageName).toString('base64')},filetype ${Buffer.from(file.type).toString('base64')}`
+    }
+  });
   if (typeof response.url !== 'string' || !validUploadPath.test(response.url)) {
     throw new ServiceUnavailableException('Zulip вернул недоступную ссылку на вложение');
   }
-  return `[${file.filename}](${response.url})`;
+  return `[${filename}](${response.url})`;
 }
 
 function fileLinks(content: string) {

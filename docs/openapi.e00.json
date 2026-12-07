@@ -555,7 +555,7 @@
           "type": "object", "properties": {
             "payload": {"type": "string", "description": "JSON в формате SendMessage с массивом filenames в порядке полей file. Каждое имя до 120 символов. Для одного файла допустимо прежнее поле filename вместо массива. content может быть пустой строкой."},
             "file": {"type": "array", "minItems": 1, "maxItems": 5, "items": {"type": "string", "format": "binary"},
-              "description": "Повторяемое поле file. Непустые PDF, DOCX, XLSX, PPTX, TXT и MD до 5 МиБ на файл."}
+              "description": "Повторяемое поле file. Непустые PDF, DOCX, XLSX, PPTX, TXT и MD до 100 МиБ на файл и на весь набор."}
           }, "required": ["payload", "file"], "additionalProperties": false
         }}}},
         "responses": {
@@ -565,7 +565,7 @@
           "403": {"description": "Недопустимый источник запроса"},
           "404": {"description": "Чат, сообщение или учётная запись участника недоступны"},
           "409": {"description": "Ключ использован с другими данными или отправка ещё не подтверждена"},
-          "413": {"description": "Файл превышает 5 МиБ"},
+          "413": {"description": "Файл или набор превышает 100 МиБ"},
           "415": {"description": "Неподдерживаемый тип или неверное содержимое"},
           "503": {"description": "Зависимость недоступна до начала отправки"}
         }

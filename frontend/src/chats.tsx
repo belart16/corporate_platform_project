@@ -10,6 +10,9 @@ type Request = <T>(path: string, method?: string, data?: unknown, key?: string) 
 type PendingMessage = { payload: string; files: File[]; key: string };
 const api = '/api/v1';
 const maxAttachments = 5;
+const mebibyte = 1024 * 1024;
+const maxAttachmentBytes = 100 * mebibyte;
+const fileSizeFormat = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 1 });
 
 function merge(left: Message[], right: Message[]) {
   return [...new Map([...left, ...right].map(message => [message.id, message])).values()]
@@ -20,11 +23,16 @@ function conversationLabel({ participants }: Conversation) {
   return `${participants.length > 2 ? 'Группа' : 'Личная беседа'} · ${participants.join(', ')}`;
 }
 
-function messageRequest(form: HTMLFormElement, target: object, prior: PendingMessage | null) {
-  const files = Array.from((form.elements.namedItem('file') as HTMLInputElement).files ?? []);
+function attachmentIssue(files: File[]) {
+  if (files.length > maxAttachments) return 'Приложите не более пяти файлов.';
+  if (files.reduce((size, file) => size + file.size, 0) > maxAttachmentBytes) return 'Вложения вместе превышают 100 МиБ.';
+}
+
+function messageRequest(form: HTMLFormElement, target: object, prior: PendingMessage | null, files: File[]) {
   const content = (form.elements.namedItem('content') as HTMLTextAreaElement).value;
   if (!files.length && !content.trim()) return { notice: 'Введите сообщение или прикрепите файл.' };
-  if (files.length > maxAttachments) return { notice: 'Приложите не более пяти файлов.' };
+  const issue = attachmentIssue(files);
+  if (issue) return { notice: issue };
   const data = { ...target, content: content.trim() ? content : '' };
   const payload = JSON.stringify(files.length ? { ...data, filenames: files.map(file => file.name) } : data);
   const pending = prior?.payload === payload && files.length === prior.files.length && files.every((file, i) => file === prior.files[i])
@@ -36,12 +44,29 @@ function messageRequest(form: HTMLFormElement, target: object, prior: PendingMes
   return { path: '/messages/with-file', body, pending };
 }
 
-function AttachmentField({ disabled }: { disabled: boolean }) {
+function AttachmentField({ disabled, files, change }: { disabled: boolean; files: File[]; change: (files: File[]) => void }) {
+  const input = useRef<HTMLInputElement>(null);
+  const issue = attachmentIssue(files);
   return <div className="chat-choice">
-    <label htmlFor="chat-attachment">Файлы</label>
-    <input id="chat-attachment" type="file" name="file" multiple accept=".pdf,.docx,.xlsx,.pptx,.txt,.md"
-      disabled={disabled} aria-describedby="chat-file-limits" />
-    <small id="chat-file-limits">До 5 файлов по 5 МиБ. PDF, DOCX, XLSX, PPTX, TXT и MD.</small>
+    <button className="secondary" type="button" disabled={disabled} onClick={() => input.current?.click()}
+      aria-describedby="chat-file-limits">Добавить файлы</button>
+    <input ref={input} aria-label="Файлы" type="file" multiple accept=".pdf,.docx,.xlsx,.pptx,.txt,.md" hidden disabled={disabled}
+      onChange={event => {
+        change([...files, ...Array.from(event.currentTarget.files ?? [])]);
+        event.currentTarget.value = '';
+      }} />
+    <small id="chat-file-limits">До 5 файлов, всего до 100 МиБ. PDF, DOCX, XLSX, PPTX, TXT и MD.</small>
+    {files.length > 0 && <ul className="selected-attachments" aria-label="Выбранные файлы">
+      {files.map((file, index) => <li key={`${index}:${file.name}`}>
+        <div><span>{file.name}</span>
+          <small>{file.size >= mebibyte ? `${fileSizeFormat.format(file.size / mebibyte)} МиБ` : `${fileSizeFormat.format(file.size / 1024)} КиБ`}
+            {file.size > maxAttachmentBytes && ' · Превышен лимит'}</small>
+        </div>
+        <button className="secondary" type="button" disabled={disabled} aria-label={`Удалить ${file.name}`}
+          onClick={() => change(files.filter((_, position) => position !== index))}>Удалить</button>
+      </li>)}
+    </ul>}
+    {issue && <small role="status">{issue}</small>}
   </div>;
 }
 
@@ -67,6 +92,7 @@ export function Chats({ people, userId, request, fail, clearError }: {
   const [ready, setReady] = useState(false);
   const [sending, setSending] = useState(false);
   const [notice, setNotice] = useState('');
+  const [files, setFiles] = useState<File[]>([]);
   const pending = useRef<PendingMessage>(null);
 
   useEffect(() => {
@@ -123,7 +149,7 @@ export function Chats({ people, userId, request, fail, clearError }: {
     const form = event.currentTarget;
     const recipientIds = Array.from(form.querySelectorAll<HTMLInputElement>('input[name="recipient"]:checked'), item => item.value);
     if (!selected && !recipientIds.length) { setNotice('Выберите хотя бы одного получателя.'); return; }
-    const submission = messageRequest(form, selected ? { replyTo: selected.anchor } : { recipientIds }, pending.current);
+    const submission = messageRequest(form, selected ? { replyTo: selected.anchor } : { recipientIds }, pending.current, files);
     if (submission.notice !== undefined) { setNotice(submission.notice); return; }
     pending.current = submission.pending;
     setSending(true);
@@ -132,6 +158,7 @@ export function Chats({ people, userId, request, fail, clearError }: {
     try {
       await request(submission.path, 'POST', submission.body, submission.pending.key);
       form.reset();
+      setFiles([]);
       pending.current = null;
       setNotice('Сообщение отправлено.');
     } catch (error) { fail(error); }
@@ -142,7 +169,7 @@ export function Chats({ people, userId, request, fail, clearError }: {
     <div className="chat-choice">
       <label htmlFor="chat-channel">Канал</label>
       <select id="chat-channel" value={channel?.id ?? ''} disabled={sending}
-        onChange={event => { setChannelId(Number(event.target.value) || undefined); setNotice(''); }}>
+        onChange={event => { setChannelId(Number(event.target.value) || undefined); setFiles([]); setNotice(''); }}>
         <option value="">Лента, личные чаты и группы</option>
         {channels.map(item => <option key={item.id} value={item.id}>{item.name}{item.private ? ' · закрытый' : ''}</option>)}
       </select>
@@ -151,7 +178,7 @@ export function Chats({ people, userId, request, fail, clearError }: {
     <div className="chat-choice">
       <label htmlFor="chat-conversation">Беседа</label>
       <select id="chat-conversation" value={selected?.conversation.key ?? ''} disabled={sending} onChange={event => {
-        setHistory([]); setSelected(conversations.get(event.target.value)); setNotice('');
+        setHistory([]); setSelected(conversations.get(event.target.value)); setFiles([]); setNotice('');
       }}>
         <option value="">Все сообщения</option>
         {[...conversations].map(([key, { conversation }]) => <option key={key} value={key}>{conversationLabel(conversation)}</option>)}
@@ -168,7 +195,7 @@ export function Chats({ people, userId, request, fail, clearError }: {
         {!available.length && <p>Нет доступных получателей.</p>}
       </fieldset>}
       <label>Сообщение<textarea name="content" maxLength={4000} disabled={sending} /></label>
-      <AttachmentField disabled={sending} />
+      <AttachmentField disabled={sending} files={files} change={items => { setFiles(items); setNotice(''); }} />
       <button disabled={sending || (!selected && !available.length)}>Отправить сообщение</button>
       {notice && <p role="status">{notice}</p>}
     </form></>}
@@ -184,6 +211,7 @@ function ChannelConversation({ channel, recent, request, fail, clearError }: {
   const [messages, setMessages] = useState<Message[]>([]);
   const [sending, setSending] = useState(false);
   const [notice, setNotice] = useState('');
+  const [files, setFiles] = useState<File[]>([]);
   const pending = useRef<PendingMessage>(null);
   const path = `/channels/${channel.id}`;
   const channelMessages = recent.filter(message => message.channel_id === channel.id);
@@ -210,7 +238,7 @@ function ChannelConversation({ channel, recent, request, fail, clearError }: {
     const form = event.currentTarget;
     const destination = topic ?? (form.elements.namedItem('topic') as HTMLInputElement).value.trim();
     if (topic === null && !destination) { setNotice('Укажите название темы.'); return; }
-    const submission = messageRequest(form, { channelId: channel.id, topic: destination }, pending.current);
+    const submission = messageRequest(form, { channelId: channel.id, topic: destination }, pending.current, files);
     if (submission.notice !== undefined) { setNotice(submission.notice); return; }
     pending.current = submission.pending;
     setSending(true);
@@ -219,6 +247,7 @@ function ChannelConversation({ channel, recent, request, fail, clearError }: {
     try {
       await request(submission.path, 'POST', submission.body, submission.pending.key);
       form.reset();
+      setFiles([]);
       pending.current = null;
       setTopic(destination);
       setNotice('Сообщение отправлено.');
@@ -234,7 +263,7 @@ function ChannelConversation({ channel, recent, request, fail, clearError }: {
     <div className="chat-choice">
       <label htmlFor="chat-topic">Тема</label>
       <select id="chat-topic" value={currentTopic === undefined ? 'new' : `topic:${currentTopic}`} disabled={sending}
-        onChange={event => { setMessages([]); setTopic(event.target.value === 'new' ? null : event.target.value.slice(6)); setNotice(''); }}>
+        onChange={event => { setMessages([]); setTopic(event.target.value === 'new' ? null : event.target.value.slice(6)); setFiles([]); setNotice(''); }}>
         <option value="new">Новая тема</option>
         {listed.map(name => <option key={name} value={`topic:${name}`}>{name || 'Общий чат'}</option>)}
       </select>
@@ -243,7 +272,7 @@ function ChannelConversation({ channel, recent, request, fail, clearError }: {
     <form className="panel" key={topic ?? 'new'} onSubmit={send}>
       {topic === null && <label>Название темы<input name="topic" maxLength={60} disabled={sending} required /></label>}
       <label>Сообщение<textarea name="content" maxLength={4000} disabled={sending} /></label>
-      <AttachmentField disabled={sending} />
+      <AttachmentField disabled={sending} files={files} change={items => { setFiles(items); setNotice(''); }} />
       <button disabled={sending}>Отправить сообщение</button>
       {notice && <p role="status">{notice}</p>}
     </form>

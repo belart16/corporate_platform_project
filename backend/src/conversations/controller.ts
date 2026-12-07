@@ -3,14 +3,17 @@ import {
   UploadedFiles, UseGuards, UseInterceptors
 } from '@nestjs/common';
 import { FilesInterceptor } from '@nestjs/platform-express';
+import { openAsBlob } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { currentUser, requireTechnician } from '../auth/session.js';
 import { db, transaction } from '../db.js';
-import { attachmentLimit, download, fields, numberId, text, uuid } from '../http.js';
+import { chatAttachmentLimit, downloadChatFile, fields, numberId, text, uuid } from '../http.js';
 import { directRecipients, fileFor, history, individual, messageView, queue, requireSubscription, subscribedMessages,
   subscriptions, visibleMessage, zulip, type Message } from '../integrations/zulip/client.js';
 import { sendMessage } from './send.js';
 import { chatAttachmentCount, ChatUploadGuard, uploadPayload, type ChatAttachment } from './attachment.js';
+import { chatAttachmentStorage } from './attachment-storage.js';
 
 @Controller('api/v1')
 export class ConversationsController {
@@ -81,13 +84,19 @@ export class ConversationsController {
   @Post('messages/with-file')
   @UseGuards(ChatUploadGuard)
   @UseInterceptors(FilesInterceptor('file', chatAttachmentCount, {
-    limits: { fileSize: attachmentLimit + 1, files: chatAttachmentCount, fields: 1, fieldSize: 32_000, parts: chatAttachmentCount + 2 }
+    storage: chatAttachmentStorage,
+    limits: { fileSize: chatAttachmentLimit + 1, files: chatAttachmentCount, fields: 1, fieldSize: 32_000, parts: chatAttachmentCount + 2 }
   }))
-  async sendFile(@Req() request: IncomingMessage, @Body() input: unknown, @UploadedFiles() uploads?: { buffer: Buffer }[],
+  async sendFile(@Req() request: IncomingMessage, @Body() input: unknown, @UploadedFiles() uploads: { path: string }[] = [],
     @Headers('idempotency-key') key?: string) {
-    const requestKey = uuid(key);
-    const { message, attachments } = uploadPayload(input, uploads);
-    return this.deliver(request, message, requestKey, attachments);
+    try {
+      const requestKey = uuid(key);
+      const files = await Promise.all(uploads.map(file => openAsBlob(file.path)));
+      const { message, attachments } = await uploadPayload(input, files);
+      return await this.deliver(request, message, requestKey, attachments);
+    } finally {
+      await Promise.all(uploads.map(file => rm(file.path, { force: true })));
+    }
   }
 
   private async deliver(request: IncomingMessage, input: unknown, key?: string, attachments?: ChatAttachment[]) {
@@ -135,7 +144,7 @@ export class ConversationsController {
     @Param('id') id: string, @Param('index') index: string) {
     const user = await currentUser(request);
     const file = await fileFor(numberId(id), numberId(index), await individual(user.id));
-    await download(file.response, response, async () => {
+    await downloadChatFile(file.response, response, async () => {
       await file.authorize();
       await currentUser(request);
     }, file.filename);

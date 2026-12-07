@@ -30,7 +30,7 @@ async function request<T>(path: string, method = 'GET', data?: unknown, key?: st
   const response = await fetch(api + path, { method, headers, body: multipart ? data : JSON.stringify(data) });
   if (!response.ok) {
     const body = await response.json().catch(() => null);
-    const message = response.status === 413 && path === '/messages/with-file' ? 'Размер файла превышает 5 МиБ'
+    const message = response.status === 413 && path === '/messages/with-file' ? 'Вложения превышают лимит 100 МиБ'
       : response.status === 404 ? 'Объект недоступен' : body?.message || 'Запрос не выполнен';
     throw new RequestError(response.status, message);
   }

@@ -88,13 +88,31 @@ test('US-007 файл в личном чате и группе, проверка
     await page.goto('/');
     await page.getByLabel('Исполнитель', { exact: true }).check();
     await page.getByLabel('Наблюдатель', { exact: true }).check();
-    await page.getByLabel('Файлы', { exact: true }).setInputFiles(files);
+    const picker = page.getByLabel('Файлы', { exact: true });
+    await picker.setInputFiles(files);
+    await picker.evaluate((input, limit) => {
+      const selection = new DataTransfer();
+      selection.items.add(new File([new Uint8Array(limit + 1)], 'Лишний файл.txt', { type: 'text/plain' }));
+      input.files = selection.files;
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    }, 100 * 1024 * 1024);
+    const selected = page.getByRole('list', { name: 'Выбранные файлы' });
+    await expect(selected.getByRole('listitem')).toHaveCount(4);
+    await expect(selected.getByText('Превышен лимит', { exact: false })).toBeVisible();
+    const oversize = page.getByText('Вложения вместе превышают 100 МиБ.', { exact: true });
+    await expect(oversize).toBeVisible();
+    const remove = selected.getByRole('button', { name: 'Удалить Лишний файл.txt', exact: true });
+    await remove.click();
+    await expect(selected.getByRole('listitem')).toHaveCount(3);
+    await expect(oversize).toHaveCount(0);
     await page.getByLabel('Сообщение', { exact: true }).fill('Синтетическая подпись US-007 ' + key);
     const groupPost = page.waitForResponse(item => item.url().endsWith(endpoint) && item.request().method() === 'POST');
     await page.getByRole('button', { name: 'Отправить сообщение' }).click();
     const grouped = await groupPost;
     expect(grouped.status()).toBe(201);
     const groupMessage = (await grouped.json()).id;
+    const groupDetails = await (await c.api.get(`/api/v1/messages/${groupMessage}`)).json();
+    expect(groupDetails.file_names).toEqual(files.map(item => item.name));
     for (const [index, item] of files.entries()) {
       const groupFile = `/api/v1/messages/${groupMessage}/files/${index + 1}`;
       expect(await (await c.api.get(groupFile)).body()).toEqual(item.buffer);
@@ -107,7 +125,7 @@ test('US-007 файл в личном чате и группе, проверка
     });
     expect((await invalid('not-a-pdf.pdf', bytes)).status()).toBe(415);
     expect((await invalid('empty.txt', Buffer.alloc(0))).status()).toBe(400);
-    expect((await invalid('over.txt', Buffer.alloc(5 * 1024 * 1024 + 1, 0x41))).status()).toBe(413);
+    expect((await invalid('large.txt', Buffer.alloc(5 * 1024 * 1024 + 1, 0x41))).status()).toBe(201);
   } finally {
     await Promise.all([a, b, c].map(user => user.context.close()));
   }
