@@ -108,7 +108,7 @@ docker --context desktop-linux compose -p corp-e00 --env-file .env --env-file .e
 npm.cmd run test:real -- --grep US-006
 ```
 
-Для проверки отдельной сборки на 15177 задайте `$env:E00_ORIGIN='http://localhost:15177'` и `$env:PLATFORM_PORT='15177'` перед запуском Playwright. [Сценарий приёмки каналов](docs/plans/E02-chat.md#us-006-проверка-владельцем).
+`dev:start` запускает штатные сервисы Compose. Для ручной приёмки US-006 используется отдельная сборка на 15177. Если экземпляр отсутствует, запустите его по инструкции. Для Playwright на этой сборке задайте `$env:E00_ORIGIN='http://localhost:15177'` и `$env:PLATFORM_PORT='15177'`. [Запуск сборки для приёмки](docs/plans/E02-chat.md#us-006-повторный-запуск-проверочной-сборки) · [Сценарий приёмки](docs/plans/E02-chat.md#us-006-проверка-владельцем).
 
 ## Структура проекта
 
