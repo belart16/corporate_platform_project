@@ -278,6 +278,7 @@ test('US-002 техадмин ведёт сотрудников через эк�
   await page.setViewportSize({ width: 390, height: 844 });
   await page.context().addCookies(technicianState.cookies);
   await page.goto('/');
+  await page.getByRole('button', { name: 'Открыть меню' }).click();
   const section = page.getByRole('navigation', { name: 'Разделы' }).getByRole('button', { name: 'Сотрудники', exact: true });
   await expect(section).toBeVisible();
   await section.click();

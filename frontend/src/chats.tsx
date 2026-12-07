@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { ChannelManagement } from './channel-management';
 import { merge, messageUrl, useMessagePage, type Conversation, type Message, type Request } from './chat-history';
+import { Avatar, Feedback, Icon } from './ui';
 
 type Person = { id: string; display_name: string; chat_ready: boolean; director: boolean };
 type Channel = { id: number; name: string; private: boolean };
@@ -41,7 +42,7 @@ function AttachmentField({ disabled, files, change }: { disabled: boolean; files
   const issue = attachmentIssue(files);
   return <div className="chat-choice">
     <button className="secondary" type="button" disabled={disabled} onClick={() => input.current?.click()}
-      aria-describedby="chat-file-limits">Добавить файлы</button>
+      aria-describedby="chat-file-limits"><Icon name="clip" />Добавить файлы</button>
     <input ref={input} aria-label="Файлы" type="file" multiple accept=".pdf,.docx,.xlsx,.pptx,.txt,.md" hidden disabled={disabled}
       onChange={event => {
         change([...files, ...Array.from(event.currentTarget.files ?? [])]);
@@ -62,19 +63,28 @@ function AttachmentField({ disabled, files, change }: { disabled: boolean; files
   </div>;
 }
 
-function ChatMessages({ messages, showConversation = false, focus, open, mark }: { messages: Message[]; showConversation?: boolean;
-  focus?: number; open?: (message: Message) => void; mark?: (message: Message) => void }) {
+function ChatMessages({ messages, showConversation = false, focus, open, mark, follow = false }: { messages: Message[];
+  showConversation?: boolean; focus?: number; open?: (message: Message) => void; mark?: (message: Message) => void; follow?: boolean }) {
+  const list = useRef<HTMLUListElement>(null);
   const focused = useRef<HTMLLIElement>(null);
+  const nearEnd = useRef(true);
   const hasFocus = messages.some(message => message.id === focus);
+  const latest = messages.at(-1)?.id;
+  useLayoutEffect(() => {
+    if (follow && focus === undefined && list.current && nearEnd.current) list.current.scrollTop = list.current.scrollHeight;
+  }, [latest, follow, focus]);
   useEffect(() => {
     if (focused.current) {
       focused.current.focus({ preventScroll: true });
       focused.current.scrollIntoView({ block: 'center' });
     }
   }, [focus, hasFocus]);
-  return <ul className="entries" aria-label="Сообщения">{messages.map(message => <li key={message.id}
+  return <ul className="entries message-list" aria-label="Сообщения" tabIndex={messages.length ? 0 : undefined} ref={list} onScroll={event => {
+    const pane = event.currentTarget;
+    nearEnd.current = pane.scrollHeight - pane.clientHeight - pane.scrollTop < 48;
+  }}>{messages.map(message => <li key={message.id}
     data-message-id={message.id} ref={message.id === focus ? focused : undefined} tabIndex={message.id === focus ? -1 : undefined}>
-    <strong>{message.sender}</strong>
+    <div className="message-author"><Avatar name={message.sender} /><strong>{message.sender}</strong></div>
     {showConversation && message.conversation && <span className="meta">{conversationLabel(message.conversation)}</span>}
     {showConversation && message.channel_id !== null && <span className="meta">{message.topic || 'Общий чат'}</span>}
     {message.content.trim() && <p className="content">{message.content}</p>}
@@ -242,26 +252,22 @@ export function Chats({ people, userId, request, fail, clearError }: {
   }
 
   return <section className="chats"><h2>Чаты</h2>
+    {connection !== 'ready' && <Feedback>{offline ? 'Восстанавливаем соединение…' : 'Подключаемся к чату…'}</Feedback>}
+    <div className="panel chat-layout">
+    <aside className="chat-navigation" aria-label="Диалоги">
     <div className="chat-tools">
       <form role="search" className="actions" onSubmit={event => {
         event.preventDefault();
         const query = String(new FormData(event.currentTarget).get('query') ?? '').trim();
         if (query) { setSearch(query); setResults('search'); setSearchRefresh(value => value + 1); }
       }}>
-        <input aria-label="Поиск по сообщениям" type="search" name="query" maxLength={100} required placeholder="Поиск по сообщениям" />
+        <input aria-label="Поиск по сообщениям" type="search" name="query" maxLength={100} required placeholder="Поиск в чатах" />
         <button type="submit">Найти</button>
       </form>
       <button className="secondary" type="button" aria-pressed={results === 'unread'}
         onClick={() => setResults(results === 'unread' ? undefined : 'unread')}>Непрочитанные</button>
     </div>
-    {connection !== 'ready' && <p role="status">{offline ? 'Восстанавливаем соединение…' : 'Подключаемся к чату…'}</p>}
-    {results ? <section aria-label={results === 'unread' ? 'Непрочитанные сообщения' : 'Результаты поиска'}>
-      <div className="actions"><button className="secondary" type="button" onClick={() => setResults(undefined)}>Вернуться в чат</button></div>
-      {!offline && !found.length && <p role="status">{resultPage.busy ? 'Загрузка…' : results === 'unread' ? 'Нет непрочитанных сообщений.' : 'Ничего не найдено.'}</p>}
-      <OlderMessages page={resultPage} />
-      <ChatMessages messages={found} showConversation open={message => void openMessage(message)}
-        mark={results === 'unread' ? message => void markAsRead(message).catch(fail) : undefined} />
-    </section> : <>
+    {!results && <>
     <div className="chat-choice">
       <label htmlFor="chat-channel">Канал</label>
       <select id="chat-channel" value={channel?.id ?? ''} disabled={sending}
@@ -270,8 +276,7 @@ export function Chats({ people, userId, request, fail, clearError }: {
         {channels.map(item => <option key={item.id} value={item.id}>{item.name}{item.private ? ' · закрытый' : ''}</option>)}
       </select>
     </div>
-    {channel ? <ChannelConversation key={`${channel.id}:${focus?.id ?? ''}`} channel={channel} recent={visible}
-      initial={focus?.channel_id === channel.id ? focus : undefined} request={request} fail={fail} clearError={clearError} /> : <>
+    {!channel &&
     <div className="chat-choice">
       <label htmlFor="chat-conversation">Беседа</label>
       <select id="chat-conversation" value={selected?.conversation.key ?? ''} disabled={sending} onChange={event => {
@@ -281,11 +286,27 @@ export function Chats({ people, userId, request, fail, clearError }: {
         {[...conversations].map(([key, { conversation }]) => <option key={key} value={key}>{conversationLabel(conversation)}</option>)}
       </select>
     </div>
+    }
+    <ChannelManagement people={people} request={request} fail={fail} />
+    </>}
+    </aside>
+    <div className="chat-thread">
+    {results ? <section aria-label={results === 'unread' ? 'Непрочитанные сообщения' : 'Результаты поиска'}>
+      <h3>{results === 'unread' ? 'Непрочитанные сообщения' : 'Результаты поиска'}</h3>
+      <div className="actions"><button className="secondary" type="button" onClick={() => setResults(undefined)}>Вернуться в чат</button></div>
+      {!offline && !found.length && <Feedback tone={resultPage.busy ? 'info' : 'empty'}>{resultPage.busy ? 'Загрузка…'
+        : results === 'unread' ? 'Нет непрочитанных сообщений.' : 'Ничего не найдено.'}</Feedback>}
+      <OlderMessages page={resultPage} />
+      <ChatMessages messages={found} showConversation open={message => void openMessage(message)}
+        mark={results === 'unread' ? message => void markAsRead(message).catch(fail) : undefined} />
+    </section> : channel ? <ChannelConversation key={`${channel.id}:${focus?.id ?? ''}`} channel={channel} recent={visible}
+      initial={focus?.channel_id === channel.id ? focus : undefined} request={request} fail={fail} clearError={clearError} /> : <>
+    <h3 className="thread-title">{selected ? conversationLabel(selected.conversation) : 'Все сообщения'}</h3>
     {selected && focus && <button className="secondary" type="button" onClick={() => setFocus(undefined)}>К новым сообщениям</button>}
     <OlderMessages page={selected ? direct : feed} />
-    {!feed.busy && !direct.busy && !messages.length && <p>Доступных сообщений пока нет.</p>}
-    <ChatMessages messages={messages} showConversation={!selected} focus={focus?.id} />
-    <form className="panel" key={selected?.conversation.key ?? 'all'} onSubmit={send}>
+    {!offline && !feed.busy && !direct.busy && !messages.length && <Feedback tone="empty">Доступных сообщений пока нет.</Feedback>}
+    <ChatMessages key={`messages:${selected?.conversation.key ?? 'all'}`} messages={messages} showConversation={!selected} focus={focus?.id} follow />
+    <form className="composer" key={`composer:${selected?.conversation.key ?? 'all'}`} onSubmit={send}>
       {!selected && <fieldset disabled={sending}>
         <legend>Получатели</legend>
         {available.map(person => <label className="check" key={person.id}>
@@ -298,8 +319,8 @@ export function Chats({ people, userId, request, fail, clearError }: {
       <button disabled={sending || (!selected && !available.length)}>Отправить сообщение</button>
       {notice && <p role="status">{notice}</p>}
     </form></>}
-    <ChannelManagement people={people} request={request} fail={fail} />
-    </>}
+    </div>
+    </div>
   </section>;
 }
 
@@ -353,6 +374,7 @@ function ChannelConversation({ channel, recent, initial, request, fail, clearErr
   const currentTopic = listed.find(matches);
   const history = topic === null ? [] : merge(page.items, focus ? [] : channelMessages.filter(message => matches(message.topic)));
   return <section aria-label={`Канал ${channel.name}`}>
+    <h3 className="thread-title">{channel.name}</h3>
     <div className="chat-choice">
       <label htmlFor="chat-topic">Тема</label>
       <select id="chat-topic" value={currentTopic === undefined ? 'new' : `topic:${currentTopic}`} disabled={sending}
@@ -363,8 +385,8 @@ function ChannelConversation({ channel, recent, initial, request, fail, clearErr
     </div>
     {focus !== undefined && <button className="secondary" type="button" onClick={() => setFocus(undefined)}>К новым сообщениям</button>}
     <OlderMessages page={page} />
-    {topic !== null && <ChatMessages messages={history} focus={focus} />}
-    <form className="panel" key={topic ?? 'new'} onSubmit={send}>
+    {topic !== null && <ChatMessages key={`messages:${topic}`} messages={history} focus={focus} follow />}
+    <form className="composer" key={`composer:${topic ?? 'new'}`} onSubmit={send}>
       {topic === null && <label>Название темы<input name="topic" maxLength={60} disabled={sending} required /></label>}
       <label>Сообщение<textarea name="content" maxLength={4000} disabled={sending} /></label>
       <AttachmentField disabled={sending} files={files} change={items => { setFiles(items); setNotice(''); }} />

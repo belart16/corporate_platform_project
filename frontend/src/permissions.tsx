@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { Badge, Dialog, Feedback } from './ui';
 
 const labels = {
   mail_read: 'Чтение ящика', mail_reply: 'Ответ из ящика', mail_assign: 'Назначение поручений из ящика',
@@ -53,7 +54,8 @@ export function Permissions({ request, fail }: { request: Request; fail: (error:
       return <li className="panel permission-record" key={item.id}>
         <div><strong>{labels[item.operation]}</strong>{object && <span className="meta">{object}</span>}
           {item.source_id && <a className="meta" href={`/?article=${item.source_id}`}>Открыть статью{item.attachment_ids?.length ? ` · файлов ${item.attachment_ids.length}` : ''}</a>}
-          <span className="meta">{item.revoked_at ? 'Отозвано' : item.applicable === false ? 'Не применяется' : 'Действует'}
+          <span className="meta"><Badge tone={item.revoked_at || item.applicable === false ? 'neutral' : 'success'}>
+            {item.revoked_at ? 'Отозвано' : item.applicable === false ? 'Не применяется' : 'Действует'}</Badge>
             {!delegation && ` · ${item.issuer_name ?? 'Начальная настройка'}`}</span>
         </div>
         {!item.revoked_at && <button className="secondary" type="button" disabled={busy}
@@ -65,7 +67,7 @@ export function Permissions({ request, fail }: { request: Request; fail: (error:
 
   return <section className="staff" aria-labelledby="permissions-title">
     <h2 id="permissions-title">Права доступа</h2>
-    <p role="status">{message || (catalog ? '' : 'Загрузка прав…')}</p>
+    {(message || !catalog) && <Feedback>{message || 'Загрузка прав…'}</Feedback>}
     {catalog && <label>Сотрудник<select value={selected} onChange={event => {
       setSelected(event.target.value); setMode(undefined); setPendingRevoke(undefined); setMessage('');
     }}>
@@ -84,16 +86,17 @@ export function Permissions({ request, fail }: { request: Request; fail: (error:
         operations={operations} request={request} fail={fail} busy={busy} cancel={() => setMode(undefined)}
         submit={data => void mutate(mode === 'grant' ? '/grants' : '/delegations', data,
           mode === 'grant' ? 'Право выдано' : 'Полномочие делегировано')} />}
-      {pendingRevoke && <form className="panel" onSubmit={event => {
+      {pendingRevoke && <Dialog title="Отзыв назначения" close={() => {
+        if (!busy) setPendingRevoke(undefined);
+      }}><form onSubmit={event => {
         event.preventDefault(); void mutate(pendingRevoke.path, undefined, 'Назначение отозвано');
       }}>
-        <h3>Отзыв назначения</h3>
         <p>{labels[pendingRevoke.operation]} {pendingRevoke.object}</p>
         <div className="staff-actions">
           <button disabled={busy}>Подтвердить отзыв</button>
           <button className="secondary" type="button" disabled={busy} onClick={() => setPendingRevoke(undefined)}>Отмена</button>
         </div>
-      </form>}
+      </form></Dialog>}
       <h3>Назначенные права</h3>
       {catalog.grants.some(item => item.user_id === selected) ? records(catalog.grants, false) : <p>Права ещё не назначены.</p>}
       {catalog.director && <><h3>Делегированные полномочия</h3>

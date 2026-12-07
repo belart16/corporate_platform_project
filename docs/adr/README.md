@@ -12,3 +12,4 @@
 - [ADR-011. Закрытые каналы подразделений и темы Zulip](ADR-011-e02-department-channels.md)
 - [ADR-012. Вложения сообщений Zulip](ADR-012-e02-chat-attachments.md)
 - [ADR-013. Поиск, прочтение и восстановление чатов](ADR-013-e02-chat-recovery.md)
+- [ADR-014. Общая дизайн-система платформы](ADR-014-ui-foundation.md)

@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { Staff } from './staff';
 import { Permissions } from './permissions';
 import { Chats } from './chats';
+import { Avatar, Badge, BrandMark, Dialog, Feedback, Icon } from './ui';
 import './style.css';
 
 type Person = { id: string; display_name: string };
@@ -14,6 +15,8 @@ type Article = Materials & { id: string; canAssign: boolean; canReply: boolean }
 type Task = { id: string; assignee_id: string; source_id: string | null; instruction: string; due_at: string; result: string | null };
 type Notice = { task_id: string };
 const modules = ['Чаты', 'Входящая почта', 'Поручения', 'Сотрудники', 'Права доступа'] as const;
+const moduleIcons = { 'Чаты': 'chat', 'Входящая почта': 'mail', 'Поручения': 'tasks',
+  'Сотрудники': 'people', 'Права доступа': 'shield' } as const;
 type Section = typeof modules[number] | 'Профиль';
 
 const api = '/api/v1';
@@ -79,10 +82,10 @@ function App() {
   }
 
   const { user, message } = session;
-  if (user === undefined) return <main className="shell"><p role="status">Загрузка…</p></main>;
+  if (user === undefined) return <main className="login shell"><Feedback>Загрузка…</Feedback></main>;
   if (!user) return <main className="login shell">
-    <h1>Корпоративная платформа</h1>
-    {message && <p role="alert">{message}</p>}
+    <div className="brand"><BrandMark /><h1>Корпоративная платформа</h1></div>
+    {message && <Feedback tone="error">{message}</Feedback>}
     <form className="panel" onSubmit={logIn}>
       <label>Тестовая почта<input type="email" name="email" autoComplete="username" required /></label>
       <label>Пароль<input type="password" name="password" autoComplete="current-password" required /></label>
@@ -101,6 +104,7 @@ function App() {
 function Workspace({ user, endSession }: { user: Profile; endSession: (message?: string) => void }) {
   const [error, setError] = useState('');
   const [signingOut, setSigningOut] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
   const [section, setSection] = useState<Section>('Чаты');
   const [people, setPeople] = useState<ChatPerson[]>([]);
   const [notices, setNotices] = useState<Notice[]>([]);
@@ -127,6 +131,14 @@ function Workspace({ user, endSession }: { user: Profile; endSession: (message?:
     return () => clearInterval(timer);
   }, [user]);
 
+  useEffect(() => {
+    if (!menuOpen) return;
+    const desktop = matchMedia('(min-width: 48rem)');
+    const closeOnDesktop = () => { if (desktop.matches) setMenuOpen(false); };
+    desktop.addEventListener('change', closeOnDesktop);
+    return () => desktop.removeEventListener('change', closeOnDesktop);
+  }, [menuOpen]);
+
   async function logOut() {
     setSigningOut(true);
     try {
@@ -139,6 +151,7 @@ function Workspace({ user, endSession }: { user: Profile; endSession: (message?:
   }
 
   function open(section: Section, id?: string) {
+    setMenuOpen(false);
     setError('');
     setSection(section);
     setArticleId(section === 'Входящая почта' ? id ?? null : null);
@@ -150,29 +163,41 @@ function Workspace({ user, endSession }: { user: Profile; endSession: (message?:
   const availableSection = section === 'Права доступа' && !canManagePermissions ? 'Чаты' : section;
   const activeSection = taskId ? 'Поручения' : articleId ? 'Входящая почта' : availableSection;
   const recipients = people.filter(person => person.id !== user.id);
-  return <main className="shell">
-    <header>
-      <h1>Корпоративная платформа</h1>
-      <div className="account">
-        <button type="button" className="secondary account-profile" aria-label="Профиль"
-          aria-current={activeSection === 'Профиль' ? 'page' : undefined} onClick={() => open('Профиль')}>
-          <strong>{user.display_name}</strong><span className="meta">Профиль</span>
-        </button>
-        <button type="button" className="secondary" disabled={signingOut} onClick={logOut}>
-          {signingOut ? 'Выход…' : 'Выйти'}
-        </button>
-      </div>
-    </header>
-    <nav aria-label="Разделы">
+  const navigation = <nav className="navigation" aria-label="Разделы">
       {modules.filter(label => (label !== 'Сотрудники' || user.can_manage_staff) &&
         (label !== 'Права доступа' || canManagePermissions)).map(label =>
-        <button type="button" key={label} aria-current={label === activeSection ? 'page' : undefined}
-          onClick={() => open(label)}>{label}</button>)}
-      {notices.length > 0 && <button className="secondary" type="button" onClick={() => open('Поручения', notices[0].task_id)}>
-        Открыть последнее уведомление
+        <button className="nav-link" type="button" key={label} aria-current={label === activeSection ? 'page' : undefined}
+          onClick={() => open(label)}><Icon name={moduleIcons[label]} /><span>{label}</span></button>)}
+      {notices.length > 0 && <button className="nav-link nav-notice" type="button" aria-label="Открыть последнее уведомление"
+        aria-description={`Доступно уведомлений: ${notices.length}`}
+        onClick={() => open('Поручения', notices[0].task_id)}>
+        <Icon name="bell" /><span>Уведомления</span><Badge tone="info">{notices.length}</Badge>
       </button>}
-    </nav>
-    {error && <p role="alert">{error}</p>}
+    </nav>;
+  const account = <div className="account">
+    <button type="button" className="account-profile" aria-label="Профиль"
+      aria-current={activeSection === 'Профиль' ? 'page' : undefined} onClick={() => open('Профиль')}>
+      <Avatar name={user.display_name} /><span><strong>{user.display_name}</strong><small>Профиль</small></span>
+    </button>
+    <button type="button" className="secondary icon-button" aria-label={signingOut ? 'Выход…' : 'Выйти'}
+      title="Выйти" disabled={signingOut} onClick={logOut}><Icon name="exit" /></button>
+  </div>;
+  return <div className="workspace">
+    <a className="skip-link" href="#main">К содержанию</a>
+    <aside className="sidebar">
+      <div className="brand"><BrandMark /><h1>Корпоративная платформа</h1></div>
+      {navigation}
+      {account}
+    </aside>
+    <header className="mobile-header">
+      <button className="secondary icon-button" type="button" aria-label="Открыть меню" aria-haspopup="dialog"
+        aria-expanded={menuOpen} onClick={() => setMenuOpen(true)}><Icon name="menu" /></button>
+      <BrandMark />
+      {account}
+    </header>
+    {menuOpen && <Dialog title="Разделы платформы" close={() => setMenuOpen(false)} drawer>{navigation}</Dialog>}
+    <main className="workspace-main" id="main" tabIndex={-1}>
+    {error && <Feedback tone="error">{error}</Feedback>}
     {activeSection === 'Сотрудники' && user.can_manage_staff &&
       <Staff request={request} fail={fail} clearError={() => setError('')} />}
     {activeSection === 'Права доступа' && canManagePermissions && <Permissions request={request} fail={fail} />}
@@ -191,7 +216,8 @@ function Workspace({ user, endSession }: { user: Profile; endSession: (message?:
       openArticle={id => open('Входящая почта', id)} openTask={id => open('Поручения', id)} fail={fail} />}
     {activeSection === 'Поручения' && <Tasks id={taskId} user={user} openTask={id => open('Поручения', id)}
       notices={notices} fail={fail} />}
-  </main>;
+    </main>
+  </div>;
 }
 
 function Recipient({ people }: { people: Person[] }) {
@@ -206,16 +232,21 @@ function Inbox({ id, people, openArticle, openTask, fail }: {
   openTask: (id: string) => void; fail: (error: unknown) => void;
 }) {
   const [mail, setMail] = useState<Mail[]>([]);
+  const [loading, setLoading] = useState(true);
   const [article, setArticle] = useState<Article>();
   const [sending, setSending] = useState(false);
   const [status, setStatus] = useState('');
   const [intent, setIntent] = useState<{ data: string; key: string }>();
 
   useEffect(() => {
+    let active = true;
+    setLoading(true);
     setArticle(undefined);
     setStatus('');
-    if (id) request<Article>('/mail/articles/' + id).then(setArticle).catch(fail);
-    else request<Mail[]>('/mail/articles').then(setMail).catch(fail);
+    const pending = id ? request<Article>('/mail/articles/' + id).then(value => { if (active) setArticle(value); })
+      : request<Mail[]>('/mail/articles').then(value => { if (active) setMail(value); });
+    void pending.catch(error => { if (active) fail(error); }).finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
   }, [id]);
 
   async function submit(event: FormEvent<HTMLFormElement>, reply: boolean) {
@@ -262,12 +293,13 @@ function Inbox({ id, people, openArticle, openTask, fail }: {
           <label>Текст ответа<textarea name="body" maxLength={4000} required /></label>
           <label className="check"><input type="checkbox" name="confirmed" required />Подтверждаю отправку в тестовый ящик</label>
           <button disabled={sending}>Отправить ответ</button>
-          {status && <p role="status">{status}</p>}
+          {status && <Feedback>{status}</Feedback>}
         </form>}
     </article>;
   }
   return <section><h2>Входящая почта</h2>
-    {id ? detail : !mail.length ? <p>Нет доступных писем.</p> : <ul className="entries">
+    {loading ? <Feedback>Загрузка писем…</Feedback> : id ? detail :
+      !mail.length ? <Feedback tone="empty">Нет доступных писем.</Feedback> : <ul className="entries work-list">
       {mail.map(item => <li key={item.id}><button className="entry" onClick={() => openArticle(item.id)}>
         <strong>{item.subject}</strong><span className="meta">{item.mailbox}</span>
       </button></li>)}
@@ -280,13 +312,18 @@ function Tasks({ id, user, openTask, notices, fail }: {
   notices: Notice[]; fail: (error: unknown) => void;
 }) {
   const [tasks, setTasks] = useState<Task[]>([]);
+  const [loading, setLoading] = useState(true);
   const [task, setTask] = useState<Task>();
   const [showMaterials, setShowMaterials] = useState(false);
   useEffect(() => {
+    let active = true;
+    setLoading(true);
     setTask(undefined);
     setShowMaterials(false);
-    if (id) request<Task>('/tasks/' + id).then(setTask).catch(fail);
-    else request<Task[]>('/tasks').then(setTasks).catch(fail);
+    const pending = id ? request<Task>('/tasks/' + id).then(value => { if (active) setTask(value); })
+      : request<Task[]>('/tasks').then(value => { if (active) setTasks(value); });
+    void pending.catch(error => { if (active) fail(error); }).finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
   }, [id]);
 
   async function result(event: FormEvent<HTMLFormElement>) {
@@ -299,10 +336,11 @@ function Tasks({ id, user, openTask, notices, fail }: {
   }
   const sourceId = task?.source_id;
   return <section><h2>Поручения</h2>
-    {!id && (tasks.length ? <ul className="entries">{tasks.map(item => <li key={item.id}>
+    {loading && <Feedback>Загрузка поручений…</Feedback>}
+    {!id && !loading && (tasks.length ? <ul className="entries work-list">{tasks.map(item => <li key={item.id}>
       <button className="entry" onClick={() => openTask(item.id)}>{item.instruction}
-        {notices.some(notice => notice.task_id === item.id) && <span className="meta">Вам назначено</span>}
-      </button></li>)}</ul> : <p>Нет доступных поручений.</p>)}
+        {notices.some(notice => notice.task_id === item.id) && <Badge tone="info">Вам назначено</Badge>}
+      </button></li>)}</ul> : <Feedback tone="empty">Нет доступных поручений.</Feedback>)}
     {task?.id === id && task && <article className="panel">
       <h3>{task.instruction}</h3>
       <p>Срок до {new Date(task.due_at).toLocaleString('ru-RU')}</p>
@@ -332,7 +370,7 @@ function TaskMaterials({ id, fail }: { id: string; fail: (error: unknown) => voi
     return () => { active = false; };
   }, [path, fail]);
 
-  if (materials === undefined) return <p role="status">Загрузка материалов…</p>;
+  if (materials === undefined) return <Feedback>Загрузка материалов…</Feedback>;
   if (!materials) return null;
   return <section className="panel" aria-label="Материалы поручения">
     <h4>{materials.subject}</h4>

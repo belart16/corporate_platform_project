@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { Badge, Feedback } from './ui';
 
 type Department = { id: string; name: string };
 const roles = { employee: 'Сотрудник', head: 'Руководитель подразделения' };
@@ -111,7 +112,7 @@ export function Staff({ request, fail, clearError }: {
       <button type="button" className="secondary" aria-pressed={view === 'departments'}
         onClick={() => changeView('departments')}>Подразделения</button>
     </div>
-    <p role="status">{message || (loaded ? '' : 'Загрузка справочников…')}</p>
+    {(message || !loaded) && <Feedback>{message || 'Загрузка справочников…'}</Feedback>}
 
     {view === 'people' && loaded && <div className={selected ? 'staff-layout staff-selected' : 'staff-layout'}>
       <div className="staff-list">
@@ -132,7 +133,7 @@ export function Staff({ request, fail, clearError }: {
               <strong>{employee.display_name}</strong>
               <span className="meta">{employee.email}</span>
               <span className="meta">{departmentName(employee.department_id)} · {employee.role ? roles[employee.role] : 'Роль не назначена'}</span>
-              <span className="meta">{chatLabels[employee.chat_status]}</span>
+              <Badge tone={employee.chat_status === 'ready' ? 'success' : 'neutral'}>{chatLabels[employee.chat_status]}</Badge>
             </button></li>)}
         </ul>
       </div>
@@ -193,10 +194,13 @@ export function Staff({ request, fail, clearError }: {
     {view === 'departments' && loaded && <div className={editingDepartment ? 'staff-layout staff-selected' : 'staff-layout'}>
       <div className="staff-list">
         <button type="button" disabled={busy} onClick={() => setEditingDepartment('new')}>Добавить подразделение</button>
-        <ul className="entries" aria-label="Подразделения">
-          {departments.map(unit => <li key={unit.id}><button type="button" className="entry"
-            aria-pressed={unit.id === editingDepartment} onClick={() => setEditingDepartment(unit.id)}>{unit.name}</button></li>)}
-        </ul>
+        <div className="table-wrap">
+          <table className="data-table" aria-label="Подразделения">
+            <thead><tr><th scope="col">Название</th></tr></thead>
+            <tbody>{departments.map(unit => <tr key={unit.id}><td><button type="button" className="entry"
+              aria-pressed={unit.id === editingDepartment} onClick={() => setEditingDepartment(unit.id)}>{unit.name}</button></td></tr>)}</tbody>
+          </table>
+        </div>
       </div>
       {editingDepartment && <section className="panel staff-card">
         <h3 ref={cardHeading} tabIndex={-1}>{selectedDepartment ? 'Переименовать подразделение' : 'Новое подразделение'}</h3>

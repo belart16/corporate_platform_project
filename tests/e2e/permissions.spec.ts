@@ -262,6 +262,7 @@ test('US-003 директор открывает выдачу прав и дел
   await page.getByLabel('Тестовая почта').fill('director@example.test');
   await page.getByLabel('Пароль').fill(env.E00_PERSON_DIRECTOR_PASSWORD);
   await page.getByRole('button', { name: 'Войти', exact: true }).click();
+  await page.getByRole('button', { name: 'Открыть меню' }).click();
   await page.getByRole('navigation', { name: 'Разделы' }).getByRole('button', { name: 'Права доступа' }).click();
   await page.getByLabel('Сотрудник').selectOption({ label: 'Исполнитель · person-b@example.test' });
   await page.getByRole('button', { name: 'Выдать право', exact: true }).click();
