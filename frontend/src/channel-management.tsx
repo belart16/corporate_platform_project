@@ -36,7 +36,7 @@ export function ChannelManagement({ people, request, fail }: { people: Person[];
       setMembers(undefined);
       setSelected(id);
       form.reset();
-      setNotice('Закрытый канал создан. Добавьте участников.');
+      setNotice('Закрытый канал создан. Вы уже в списке участников.');
     } catch (error) { fail(error); }
     finally { setBusy(false); }
   }

@@ -1,5 +1,6 @@
 import { BadRequestException, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { createHmac } from 'node:crypto';
+import type { PoolClient } from 'pg';
 import { unseal, seal } from '../../auth/crypto.js';
 import { db, transaction } from '../../db.js';
 import { fetchUpstream } from '../../http.js';
@@ -26,8 +27,8 @@ export async function zulip<T>(path: string, credential?: Credential, init: Requ
   return result;
 }
 
-export async function individual(userId: string) {
-  const { rows: [row] } = await db.query<{ email: string; credential: string; external_id: string }>(
+export async function individual(userId: string, sql: typeof db | PoolClient = db) {
+  const { rows: [row] } = await sql.query<{ email: string; credential: string; external_id: string }>(
     "SELECT email, credential, external_id FROM zulip_identity WHERE user_id = $1 AND NOT revoke_pending AND credential <> ''", [userId]
   );
   if (!row) throw new NotFoundException('Учётная запись Zulip недоступна');

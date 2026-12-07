@@ -122,18 +122,21 @@ test('US-006 управление закрытым каналом, темы и �
     const channelPath = `/api/v1/channels/${id}`;
     const selectChannel = (page: Page) => page.getByLabel('Канал', { exact: true }).selectOption(String(id));
     const listed = async (api: typeof a.api) => (await (await api.get('/api/v1/channels')).json()).map((channel: { id: number }) => channel.id);
-    expect(await (await a.api.get(members)).json()).toEqual([]);
-    expect(await listed(a.api)).not.toContain(id);
+    expect(await (await a.api.get(members)).json()).toEqual([expect.objectContaining({ id: a.id })]);
+    expect(await listed(a.api)).toContain(id);
+    expect((await a.api.get(channelPath + '/topics')).status()).toBe(200);
+    expect(await listed(b.api)).not.toContain(id);
     expect(await listed(director.api)).not.toContain(id);
     expect((await director.api.get(members)).status()).toBe(200);
     expect((await director.api.get(channelPath + '/topics')).status()).toBe(404);
     expect((await c.api.get(members)).status()).toBe(404);
     expect((await a.api.post(members, { data: { userId: director.id, subscribed: true } })).status()).toBe(403);
-    for (const user of [a, b]) {
-      await aPage.getByLabel('Добавить сотрудника').selectOption(user.id);
-      await aPage.getByRole('button', { name: 'Добавить участника' }).click();
-      await expect(aPage.getByRole('button', { name: `Исключить ${user === a ? 'Назначающий' : 'Исполнитель'}` })).toBeVisible();
-    }
+    expect((await director.api.post(management, { data: channelInput })).status()).toBe(400);
+    expect(await listed(director.api)).not.toContain(id);
+    await expect(aPage.getByRole('button', { name: 'Исключить Назначающий' })).toBeVisible();
+    await aPage.getByLabel('Добавить сотрудника').selectOption(b.id);
+    await aPage.getByRole('button', { name: 'Добавить участника' }).click();
+    await expect(aPage.getByRole('button', { name: 'Исключить Исполнитель' })).toBeVisible();
     expect(await listed(c.api)).not.toContain(id);
     await expect(cPage.getByRole('option', { name: name + ' · закрытый' })).toHaveCount(0);
     await selectChannel(aPage);

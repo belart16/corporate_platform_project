@@ -5,7 +5,7 @@ import { currentUser } from '../auth/session.js';
 import { db, transaction } from '../db.js';
 import { fields, numberId, text, uuid } from '../http.js';
 import { channelSteward } from '../integrations/zulip/channel-steward.js';
-import { zulip } from '../integrations/zulip/client.js';
+import { individual, zulip } from '../integrations/zulip/client.js';
 
 const manageable = `FROM app_user actor JOIN department d ON actor.permission_director OR EXISTS (
   SELECT 1 FROM permission_delegation p WHERE p.user_id = actor.id AND p.department_id = d.id
@@ -45,14 +45,17 @@ export class ChannelManagementController {
       if (!(await client.query(`SELECT 1 ${manageable} AND d.id = $2`, [user.id, departmentId])).rowCount) {
         throw new ForbiddenException();
       }
+      const { externalId: creator } = await individual(user.id, client);
       const credential = await channelSteward();
       const group = JSON.stringify({ direct_members: [credential.externalId], direct_subgroups: [] });
-      const body = new URLSearchParams({ name, subscribers: '[]', invite_only: 'true', history_public_to_subscribers: 'false',
+      const body = new URLSearchParams({ name, subscribers: JSON.stringify([creator]), invite_only: 'true', history_public_to_subscribers: 'false',
         can_add_subscribers_group: group, can_remove_subscribers_group: group });
       await currentUser(request, client);
       const { id } = await zulip<{ id: number }>('channels/create', credential, { method: 'POST', body });
       await client.query('INSERT INTO department_channel (id, name, department_id, created_by) VALUES ($1, $2, $3, $4)',
         [id, name, departmentId, user.id]);
+      await client.query(`INSERT INTO department_channel_membership_change (channel_id, user_id, changed_by, subscribed)
+        VALUES ($1, $2, $2, true)`, [id, user.id]);
       return { id };
     });
   }

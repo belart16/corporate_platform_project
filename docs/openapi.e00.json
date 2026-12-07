@@ -332,7 +332,7 @@
         }
       },
       "post": {
-        "summary": "Создать закрытый канал подразделения без участников",
+        "summary": "Создать закрытый канал подразделения и автоматически включить создателя в состав",
         "parameters": [{"$ref": "#/components/parameters/PlatformOrigin"}],
         "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "properties": {
           "departmentId": {"type": "string", "format": "uuid"}, "name": {"type": "string", "minLength": 1, "maxLength": 60}
@@ -342,6 +342,7 @@
           "400": {"description": "Неверный запрос или имя уже занято в Zulip"},
           "401": {"description": "Требуется активная сессия"},
           "403": {"description": "Управление каналами подразделения запрещено"},
+          "404": {"description": "Учётная запись создателя в Zulip недоступна"},
           "503": {"description": "Интеграция временно недоступна"}
         }
       }

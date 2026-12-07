@@ -115,7 +115,7 @@ export function Chats({ people, userId, request, fail, clearError }: {
       <label htmlFor="chat-channel">Канал</label>
       <select id="chat-channel" value={channel?.id ?? ''} disabled={sending}
         onChange={event => { setChannelId(Number(event.target.value) || undefined); setNotice(''); }}>
-        <option value="">Лента и личные беседы</option>
+        <option value="">Лента, личные чаты и группы</option>
         {channels.map(item => <option key={item.id} value={item.id}>{item.name}{item.private ? ' · закрытый' : ''}</option>)}
       </select>
     </div>
