@@ -1,0 +1,61 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { uploadPayload } from '../dist/conversations/attachment.js';
+import { messageView, uploadChatFile } from '../dist/integrations/zulip/client.js';
+
+const upload = (filename, buffer) => uploadPayload({ payload: JSON.stringify({ filename, content: '' }) }, { buffer }).file;
+
+test('attachment type uses bytes and a safe display name', () => {
+  assert.equal(upload('Отчёт [тест].pdf', Buffer.from('%PDF-1.7\n')).filename, 'Отчёт _тест_.pdf');
+  assert.equal(upload('Документ.txt', Buffer.from('Кириллица', 'utf8')).mime, 'text/plain');
+  assert.throws(() => upload('photo.pdf', Buffer.from('%PDF-1.7', 'ascii').map(byte => byte | 0x80)), { status: 415 });
+  assert.throws(() => upload('binary.txt', Buffer.from([0xff, 0x00])), { status: 415 });
+  assert.throws(() => upload('page.html', Buffer.from('<p>text</p>')), { status: 415 });
+  assert.throws(() => upload('empty.txt', Buffer.alloc(0)), { status: 400 });
+});
+
+test('DOCX requires the expected Word and content-type entries in its ZIP directory', () => {
+  const zip = filenames => {
+    const local = Buffer.from([0x50, 0x4b, 0x03, 0x04]);
+    const directory = Buffer.concat(filenames.map(filename => {
+      const name = Buffer.from(filename);
+      const entry = Buffer.alloc(46);
+      entry.writeUInt32LE(0x02014b50);
+      entry.writeUInt16LE(name.length, 28);
+      return Buffer.concat([entry, name]);
+    }));
+    const end = Buffer.alloc(22);
+    end.writeUInt32LE(0x06054b50);
+    end.writeUInt16LE(filenames.length, 8);
+    end.writeUInt16LE(filenames.length, 10);
+    end.writeUInt32LE(directory.length, 12);
+    end.writeUInt32LE(local.length, 16);
+    return Buffer.concat([local, directory, end]);
+  };
+  assert.match(upload('word.docx', zip(['[Content_Types].xml', 'word/document.xml'])).mime, /wordprocessingml\.document$/);
+  assert.throws(() => upload('excel.docx', zip(['[Content_Types].xml', 'xl/workbook.xml'])), { status: 415 });
+  assert.throws(() => upload('truncated.docx', zip(['word/document.xml']).subarray(0, -1)), { status: 415 });
+});
+
+test('attachment names and indices are available while internal URLs are stripped', () => {
+  const file = '/user_uploads/1/4e/token/document.txt';
+  const view = messageView({ content: `Подпись\n\n[Документ.txt](${file})\n${file}` });
+  assert.deepEqual(view.files, [1]);
+  assert.deepEqual(view.file_names, ['Документ.txt']);
+  assert.match(view.content, /^Подпись/);
+  assert.ok(!JSON.stringify(view).includes('/user_uploads/'));
+});
+
+test('Zulip storage uses an ASCII name and the message keeps the Unicode display name', async t => {
+  process.env.ZULIP_ORIGIN = 'http://zulip.example.test';
+  let url = '/user_uploads/1/4e/token/attachment.txt';
+  t.mock.method(globalThis, 'fetch', async (_path, request) => {
+    assert.equal(request.body.get('file').name, 'attachment.txt');
+    return Response.json({ url });
+  });
+  const credential = { email: 'person-a@example.test', key: 'test' };
+  const file = upload('Документ.txt', Buffer.from('текст'));
+  assert.equal(await uploadChatFile(credential, file), '[Документ.txt](/user_uploads/1/4e/token/attachment.txt)');
+  url = 'http://other.example.test/user_uploads/1/4e/token/Документ.txt';
+  await assert.rejects(uploadChatFile(credential, file), { status: 503 });
+});

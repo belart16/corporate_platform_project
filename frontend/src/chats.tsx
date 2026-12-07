@@ -4,9 +4,10 @@ import { ChannelManagement } from './channel-management';
 type Person = { id: string; display_name: string; chat_ready: boolean; director: boolean };
 type Conversation = { key: string; participants: string[] };
 type Message = { id: number; sender: string; content: string; topic: string; channel_id: number | null;
-  files: number[]; conversation: Conversation | null };
+  files: number[]; file_names?: string[]; conversation: Conversation | null };
 type Channel = { id: number; name: string; private: boolean };
 type Request = <T>(path: string, method?: string, data?: unknown, key?: string) => Promise<T>;
+type PendingMessage = { payload: string; file: File | null; key: string };
 const api = '/api/v1';
 
 function merge(left: Message[], right: Message[]) {
@@ -18,12 +19,36 @@ function conversationLabel({ participants }: Conversation) {
   return `${participants.length > 2 ? 'Группа' : 'Личная беседа'} · ${participants.join(', ')}`;
 }
 
+function messageRequest(form: HTMLFormElement, target: object, prior: PendingMessage | null) {
+  const file = (form.elements.namedItem('file') as HTMLInputElement).files?.item(0) ?? null;
+  const content = (form.elements.namedItem('content') as HTMLTextAreaElement).value;
+  if (!file && !content.trim()) return null;
+  const data = { ...target, content: content.trim() ? content : '' };
+  const payload = JSON.stringify(file ? { ...data, filename: file.name } : data);
+  const pending = prior?.payload === payload && prior.file === file ? prior : { payload, file, key: crypto.randomUUID() };
+  if (!file) return { path: '/messages', body: data, pending };
+  const body = new FormData();
+  body.set('file', file, 'upload');
+  body.set('payload', payload);
+  return { path: '/messages/with-file', body, pending };
+}
+
+function AttachmentField({ disabled }: { disabled: boolean }) {
+  return <div className="chat-choice">
+    <label htmlFor="chat-attachment">Файл</label>
+    <input id="chat-attachment" type="file" name="file" accept=".pdf,.docx,.txt" disabled={disabled} aria-describedby="chat-file-limits" />
+    <small id="chat-file-limits">PDF, DOCX или TXT до 5 МиБ</small>
+  </div>;
+}
+
 function ChatMessages({ messages, showConversation = false }: { messages: Message[]; showConversation?: boolean }) {
   return <ul className="entries" aria-label="Сообщения">{messages.map(message => <li key={message.id}>
     <strong>{message.sender}</strong>
     {showConversation && message.conversation && <span className="meta">{conversationLabel(message.conversation)}</span>}
-    <p className="content">{message.content}</p>
-    {message.files.map(file => <a key={file} href={`${api}/messages/${message.id}/files/${file}`}>Скачать вложение {file}</a>)}
+    {message.content.trim() && <p className="content">{message.content}</p>}
+    {message.files.map(file => <a key={file} href={`${api}/messages/${message.id}/files/${file}`}>
+      Скачать вложение {file}{message.file_names?.[file - 1] ? ` · ${message.file_names[file - 1]}` : ''}
+    </a>)}
   </li>)}</ul>;
 }
 
@@ -38,7 +63,7 @@ export function Chats({ people, userId, request, fail, clearError }: {
   const [ready, setReady] = useState(false);
   const [sending, setSending] = useState(false);
   const [notice, setNotice] = useState('');
-  const pending = useRef<{ payload: string; key: string }>(null);
+  const pending = useRef<PendingMessage>(null);
 
   useEffect(() => {
     let active = true;
@@ -92,17 +117,16 @@ export function Chats({ people, userId, request, fail, clearError }: {
     event.preventDefault();
     if (sending) return;
     const form = event.currentTarget;
-    const data = new FormData(form);
-    const recipientIds = data.getAll('recipient');
+    const recipientIds = Array.from(form.querySelectorAll<HTMLInputElement>('input[name="recipient"]:checked'), item => item.value);
     if (!selected && !recipientIds.length) { setNotice('Выберите хотя бы одного получателя.'); return; }
-    const payload = { ...(selected ? { replyTo: selected.anchor } : { recipientIds }), content: data.get('content') };
-    const serialized = JSON.stringify(payload);
-    if (pending.current?.payload !== serialized) pending.current = { payload: serialized, key: crypto.randomUUID() };
+    const submission = messageRequest(form, selected ? { replyTo: selected.anchor } : { recipientIds }, pending.current);
+    if (!submission) { setNotice('Введите сообщение или прикрепите файл.'); return; }
+    pending.current = submission.pending;
     setSending(true);
     setNotice('');
     clearError();
     try {
-      await request('/messages', 'POST', payload, pending.current.key);
+      await request(submission.path, 'POST', submission.body, submission.pending.key);
       form.reset();
       pending.current = null;
       setNotice('Сообщение отправлено.');
@@ -139,7 +163,8 @@ export function Chats({ people, userId, request, fail, clearError }: {
         </label>)}
         {!available.length && <p>Нет доступных получателей.</p>}
       </fieldset>}
-      <label>Сообщение<textarea name="content" maxLength={4000} disabled={sending} required /></label>
+      <label>Сообщение<textarea name="content" maxLength={4000} disabled={sending} /></label>
+      <AttachmentField disabled={sending} />
       <button disabled={sending || (!selected && !available.length)}>Отправить сообщение</button>
       {notice && <p role="status">{notice}</p>}
     </form></>}
@@ -155,7 +180,7 @@ function ChannelConversation({ channel, recent, request, fail, clearError }: {
   const [messages, setMessages] = useState<Message[]>([]);
   const [sending, setSending] = useState(false);
   const [notice, setNotice] = useState('');
-  const pending = useRef<{ payload: string; key: string }>(null);
+  const pending = useRef<PendingMessage>(null);
   const path = `/channels/${channel.id}`;
   const channelMessages = recent.filter(message => message.channel_id === channel.id);
   const last = channelMessages.at(-1)?.id;
@@ -179,17 +204,16 @@ function ChannelConversation({ channel, recent, request, fail, clearError }: {
     event.preventDefault();
     if (sending) return;
     const form = event.currentTarget;
-    const values = new FormData(form);
-    const destination = topic ?? String(values.get('topic')).trim();
+    const destination = topic ?? (form.elements.namedItem('topic') as HTMLInputElement).value.trim();
     if (topic === null && !destination) { setNotice('Укажите название темы.'); return; }
-    const payload = { channelId: channel.id, topic: destination, content: values.get('content') };
-    const serialized = JSON.stringify(payload);
-    if (pending.current?.payload !== serialized) pending.current = { payload: serialized, key: crypto.randomUUID() };
+    const submission = messageRequest(form, { channelId: channel.id, topic: destination }, pending.current);
+    if (!submission) { setNotice('Введите сообщение или прикрепите файл.'); return; }
+    pending.current = submission.pending;
     setSending(true);
     setNotice('');
     clearError();
     try {
-      await request('/messages', 'POST', payload, pending.current.key);
+      await request(submission.path, 'POST', submission.body, submission.pending.key);
       form.reset();
       pending.current = null;
       setTopic(destination);
@@ -214,7 +238,8 @@ function ChannelConversation({ channel, recent, request, fail, clearError }: {
     {topic !== null && <ChatMessages messages={history} />}
     <form className="panel" key={topic ?? 'new'} onSubmit={send}>
       {topic === null && <label>Название темы<input name="topic" maxLength={60} disabled={sending} required /></label>}
-      <label>Сообщение<textarea name="content" maxLength={4000} disabled={sending} required /></label>
+      <label>Сообщение<textarea name="content" maxLength={4000} disabled={sending} /></label>
+      <AttachmentField disabled={sending} />
       <button disabled={sending}>Отправить сообщение</button>
       {notice && <p role="status">{notice}</p>}
     </form>

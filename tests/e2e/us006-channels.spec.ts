@@ -1,5 +1,4 @@
 import { expect, test, type Browser, type Page } from '@playwright/test';
-import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { setTimeout } from 'node:timers/promises';
@@ -24,22 +23,6 @@ async function login(browser: Browser, origin: string, localPart: string, fixtur
   }
   expect(response.status()).toBe(201);
   return { context, api, id: (await response.json()).id as string };
-}
-
-function nativeUpload(userId: string) {
-  const compose = ['--context', 'desktop-linux', 'compose', '-p', 'corp-e00', '--env-file', '.env',
-    '--env-file', '.env.integration', '--env-file', '.env.runtime', '-f', 'compose.yaml', '-f', 'compose.real.yaml'];
-  return execFileSync('docker', [...compose, 'exec', '-T', 'worker', 'node', '--input-type=module', '-e', `
-    import { readFileSync } from 'node:fs';
-    import { db } from './backend/dist/db.js';
-    import { individual, zulip } from './backend/dist/integrations/zulip/client.js';
-    try {
-      const body = new FormData();
-      body.append('file', new Blob(['Synthetic channel attachment']), 'us006.txt');
-      const uploaded = await zulip('user_uploads', await individual(readFileSync(0, 'utf8')), { method: 'POST', body });
-      console.log(uploaded.uri);
-    } finally { await db.end(); }
-  `], { input: userId, encoding: 'utf8', timeout: 25_000 }).trim();
 }
 
 async function replay(page: Page, after: number, sentinel: number) {
@@ -161,15 +144,15 @@ test('US-006 управление закрытым каналом, темы и �
     expect((await (await b.api.get(channelPath + '/messages?' + new URLSearchParams({ topic }))).json())
       .map((item: { topic: string }) => item.topic)).toEqual([topic, topic]);
 
-    const attachment = nativeUpload(a.id);
-    expect(attachment).toMatch(/^\/user_uploads\//);
-    const data = { channelId: id, topic, content: `Материалы ${suffix} [us006.txt](${attachment})` };
+    const data = { channelId: id, topic, content: `Материалы ${suffix}`, filename: 'us007-channel.txt' };
+    const file = { name: 'upload', mimeType: 'text/plain', buffer: Buffer.from('Synthetic channel attachment') };
     const headers = { 'Idempotency-Key': randomUUID() };
-    const sent = await a.api.post('/api/v1/messages', { headers, data });
+    const upload = '/api/v1/messages/with-file';
+    const sent = await a.api.post(upload, { headers, multipart: { payload: JSON.stringify(data), file } });
     expect(sent.status()).toBe(201);
     const { id: fileMessage } = await sent.json();
-    expect(await (await a.api.post('/api/v1/messages', { headers, data })).json()).toEqual({ id: fileMessage });
-    expect((await a.api.post('/api/v1/messages', { headers, data: { ...data, topic: unrelated } })).status()).toBe(409);
+    expect(await (await a.api.post(upload, { headers, multipart: { payload: JSON.stringify(data), file } })).json()).toEqual({ id: fileMessage });
+    expect((await a.api.post(upload, { headers, multipart: { payload: JSON.stringify({ ...data, topic: unrelated }), file } })).status()).toBe(409);
     const detail = `/api/v1/messages/${fileMessage}`;
     expect(await (await b.api.get(detail + '/files/1')).text()).toBe('Synthetic channel attachment');
     expect((await c.api.get(detail + '/files/1')).status()).toBe(404);
@@ -185,6 +168,7 @@ test('US-006 управление закрытым каналом, темы и �
         expect((await observer.api.get(path)).status()).toBe(404);
       }
       expect((await observer.api.post('/api/v1/messages', { data: { channelId: id, topic, content: 'Проверка отказа' } })).status()).toBe(404);
+      expect((await observer.api.post(upload, { headers, multipart: { payload: JSON.stringify(data), file } })).status()).toBe(404);
       expect(await (await observer.api.get('/api/v1/messages?q=' + suffix)).json()).toEqual([]);
     }
     const later = await a.api.post('/api/v1/messages', { data: { channelId: id, topic, content: hidden } });

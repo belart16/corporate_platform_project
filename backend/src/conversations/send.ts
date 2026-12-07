@@ -1,18 +1,25 @@
-import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import { createHash } from 'node:crypto';
 import { db } from '../db.js';
-import { zulip } from '../integrations/zulip/client.js';
+import { uploadChatFile, zulip } from '../integrations/zulip/client.js';
+import type { ChatAttachment } from './attachment.js';
 
 export async function sendMessage(userId: string, credential: { email: string; key: string },
-  target: number[] | { channelId: number; topic: string }, content: string, key?: string) {
-  const destination: Record<string, string> = Array.isArray(target) ? { type: 'direct', to: JSON.stringify(target), content }
-    : { type: 'channel', to: String(target.channelId), topic: target.topic, content };
-  const send = () => zulip<{ id: number }>('messages', credential, {
-    method: 'POST', body: new URLSearchParams(destination)
-  });
+  target: number[] | { channelId: number; topic: string }, content: string, key?: string,
+  upload?: { attachment: ChatAttachment; authorize: () => Promise<unknown> }) {
+  const destination: Record<string, string> = Array.isArray(target) ? { type: 'direct', to: JSON.stringify(target) }
+    : { type: 'channel', to: String(target.channelId), topic: target.topic };
+  const send = async () => {
+    const link = upload ? await uploadChatFile(credential, upload.attachment) : undefined;
+    if (upload) await upload.authorize();
+    const body = new URLSearchParams({ ...destination, content: link ? [content, link].filter(Boolean).join('\n\n') : content });
+    return zulip<{ id: number }>('messages', credential, { method: 'POST', body });
+  };
   if (!key) return { id: (await send()).id };
 
-  const digest = createHash('sha256').update(JSON.stringify([target, content])).digest('hex');
+  const hash = createHash('sha256').update(JSON.stringify([target, content]));
+  if (upload) hash.update(JSON.stringify(upload.attachment.filename)).update(upload.attachment.buffer);
+  const digest = hash.digest('hex');
   const reserved = await db.query(`INSERT INTO chat_send (user_id, request_key, request_hash) VALUES ($1, $2, $3)
     ON CONFLICT DO NOTHING`, [userId, key, digest]);
   if (!reserved.rowCount) {
@@ -27,7 +34,8 @@ export async function sendMessage(userId: string, credential: { email: string; k
   try {
     ({ id } = await send());
   } catch (error) {
-    if (error instanceof BadRequestException || error instanceof NotFoundException) {
+    if (error instanceof BadRequestException || error instanceof NotFoundException ||
+      error instanceof UnauthorizedException || error instanceof ForbiddenException) {
       await db.query('DELETE FROM chat_send WHERE user_id = $1 AND request_key = $2', [userId, key]);
       throw error;
     }

@@ -1,13 +1,16 @@
 import {
-  BadRequestException, Body, Controller, Get, Headers, NotFoundException, Param, Post, Query, Req, Res
+  BadRequestException, Body, Controller, Get, Headers, NotFoundException, Param, Post, Query, Req, Res,
+  UploadedFile, UseGuards, UseInterceptors
 } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { currentUser, requireTechnician } from '../auth/session.js';
 import { db, transaction } from '../db.js';
-import { download, fields, numberId, text, uuid } from '../http.js';
+import { attachmentLimit, download, fields, numberId, text, uuid } from '../http.js';
 import { directRecipients, fileFor, history, individual, messageView, queue, requireSubscription, subscribedMessages,
   subscriptions, visibleMessage, zulip, type Message } from '../integrations/zulip/client.js';
 import { sendMessage } from './send.js';
+import { ChatUploadGuard, uploadPayload, type ChatAttachment } from './attachment.js';
 
 @Controller('api/v1')
 export class ConversationsController {
@@ -72,21 +75,38 @@ export class ConversationsController {
 
   @Post('messages')
   async send(@Req() request: IncomingMessage, @Body() input: unknown, @Headers('idempotency-key') key?: string) {
+    return this.deliver(request, input, key);
+  }
+
+  @Post('messages/with-file')
+  @UseGuards(ChatUploadGuard)
+  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: attachmentLimit + 1, files: 1, fields: 1, fieldSize: 32_000, parts: 3 } }))
+  async sendFile(@Req() request: IncomingMessage, @Body() input: unknown, @UploadedFile() upload?: { buffer: Buffer },
+    @Headers('idempotency-key') key?: string) {
+    const requestKey = uuid(key);
+    const { message, file } = uploadPayload(input, upload);
+    return this.deliver(request, message, requestKey, file);
+  }
+
+  private async deliver(request: IncomingMessage, input: unknown, key?: string, attachment?: ChatAttachment) {
     const user = await currentUser(request);
     const body = fields(input, ['recipientId', 'recipientIds', 'replyTo', 'channelId', 'topic', 'content']);
     if ([body.recipientId, body.recipientIds, body.replyTo, body.channelId].filter(value => value !== undefined).length !== 1 ||
       (body.channelId === undefined && body.topic !== undefined)) {
       throw new BadRequestException('Укажите получателей, сообщение беседы или канал');
     }
-    const content = text(body.content, 4_000);
+    const content = attachment && body.content === '' ? '' : text(body.content, 4_000);
     const requestKey = key === undefined ? undefined : uuid(key);
     const credential = await individual(user.id);
     if (body.channelId !== undefined) {
       const channelId = numberId(body.channelId);
       const topic = body.topic === '' ? '' : text(body.topic, 60).trim();
-      await requireSubscription(credential, channelId);
-      await currentUser(request);
-      return sendMessage(user.id, credential, { channelId, topic }, content, requestKey);
+      const authorize = async () => {
+        await requireSubscription(credential, channelId);
+        await currentUser(request);
+      };
+      await authorize();
+      return sendMessage(user.id, credential, { channelId, topic }, content, requestKey, attachment && { attachment, authorize });
     }
     const recipients = body.replyTo === undefined ? body.recipientIds ?? [body.recipientId]
       : await directRecipients(numberId(body.replyTo), credential);
@@ -104,7 +124,8 @@ export class ConversationsController {
     const externalIds = rows.map(row => Number(row.external_id)).sort((a, b) => a - b);
     const others = externalIds.filter(id => id !== credential.externalId);
     await currentUser(request);
-    return sendMessage(user.id, credential, others.length ? others : externalIds, content, requestKey);
+    return sendMessage(user.id, credential, others.length ? others : externalIds, content, requestKey,
+      attachment && { attachment, authorize: () => currentUser(request) });
   }
 
   @Get('messages/:id/files/:index')
@@ -115,7 +136,7 @@ export class ConversationsController {
     await download(file.response, response, async () => {
       await file.authorize();
       await currentUser(request);
-    });
+    }, file.filename);
   }
 
   @Get('events')

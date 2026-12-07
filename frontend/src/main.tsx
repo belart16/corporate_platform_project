@@ -24,12 +24,14 @@ class RequestError extends Error {
 
 async function request<T>(path: string, method = 'GET', data?: unknown, key?: string): Promise<T> {
   const headers: Record<string, string> = {};
-  if (data !== undefined) headers['Content-Type'] = 'application/json';
+  const multipart = data instanceof FormData;
+  if (data !== undefined && !multipart) headers['Content-Type'] = 'application/json';
   if (key) headers['Idempotency-Key'] = key;
-  const response = await fetch(api + path, { method, headers, body: JSON.stringify(data) });
+  const response = await fetch(api + path, { method, headers, body: multipart ? data : JSON.stringify(data) });
   if (!response.ok) {
     const body = await response.json().catch(() => null);
-    const message = response.status === 404 ? 'Объект недоступен' : body?.message || 'Запрос не выполнен';
+    const message = response.status === 413 && path === '/messages/with-file' ? 'Размер файла превышает 5 МиБ'
+      : response.status === 404 ? 'Объект недоступен' : body?.message || 'Запрос не выполнен';
     throw new RequestError(response.status, message);
   }
   return response.json();

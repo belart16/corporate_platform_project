@@ -3,7 +3,7 @@ import { createHmac } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { unseal, seal } from '../../auth/crypto.js';
 import { db, transaction } from '../../db.js';
-import { fetchUpstream } from '../../http.js';
+import { fetchUpstream, safeAttachmentName } from '../../http.js';
 
 type Credential = { email: string; key: string };
 export type Message = { id: number; sender_full_name: string; sender_id: number; content: string; subject: string;
@@ -161,8 +161,9 @@ export async function visibleMessage(messageId: number, credential: Credential) 
 
 export async function fileFor(messageId: number, index: number, credential: Credential) {
   const message = await visibleMessage(messageId, credential);
-  const path = filePaths(message.content)[index - 1];
-  if (!path) throw new NotFoundException();
+  const file = fileLinks(message.content)[index - 1];
+  if (!file) throw new NotFoundException();
+  const { path, filename } = file;
   const { url } = await zulip<{ url: string }>(path.slice(1), credential);
   const temporary = new URL(url, origin());
   if (temporary.origin !== origin() || !temporary.pathname.startsWith('/user_uploads/temporary/')) {
@@ -170,24 +171,41 @@ export async function fileFor(messageId: number, index: number, credential: Cred
   }
   const response = await fetchUpstream(temporary.origin, temporary.pathname + temporary.search);
   if (!response.ok) throw new NotFoundException();
-  return { response, authorize: async () => {
+  return { response, filename, authorize: async () => {
     const current = await visibleMessage(messageId, credential);
-    if (filePaths(current.content)[index - 1] !== path) throw new NotFoundException();
+    if (fileLinks(current.content)[index - 1]?.path !== path) throw new NotFoundException();
   } };
 }
 
-function filePaths(content: string): string[] {
-  return [...content.matchAll(/\]\((\/user_uploads\/\d+\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+\/[A-Za-z0-9_%.~-]+)\)/g)]
-    .map(match => match[1]);
+const uploadPath = /\/user_uploads\/\d+\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+\/[A-Za-z0-9_%.~-]+/;
+const fileLink = new RegExp(String.raw`(?:!?\[([^\[\]\r\n]*)\]|\])\((${uploadPath.source})\)`, 'g');
+const validUploadPath = new RegExp(`^${uploadPath.source}$`);
+
+export async function uploadChatFile(credential: Credential, file: { filename: string; mime: string; buffer: Buffer }) {
+  const body = new FormData();
+  // Zulip 13.3 does not grant message recipients access to links with URL-encoded Unicode paths.
+  const storageName = 'attachment' + file.filename.slice(file.filename.lastIndexOf('.')).toLowerCase();
+  body.append('file', new Blob([new Uint8Array(file.buffer)], { type: file.mime }), storageName);
+  const response = await zulip<{ url: string }>('user_uploads', credential, { method: 'POST', body });
+  if (typeof response.url !== 'string' || !validUploadPath.test(response.url)) {
+    throw new ServiceUnavailableException('Zulip вернул недоступную ссылку на вложение');
+  }
+  return `[${file.filename}](${response.url})`;
+}
+
+function fileLinks(content: string) {
+  return [...content.matchAll(fileLink)].map(([, label, path]) => ({ path,
+    filename: safeAttachmentName(label || '') || 'Вложение' }));
 }
 
 export function messageView(message: Message) {
   const members = directMembers(message);
+  const files = fileLinks(message.content);
   return {
     id: message.id, sender_id: message.sender_id, sender: message.sender_full_name,
     channel_id: message.stream_id ?? null,
-    topic: message.subject, content: message.content.replace(/\/user_uploads\/[^\s)]+/g, 'вложение'),
-    files: filePaths(message.content).map((_, index) => index + 1),
+    topic: message.subject, content: message.content.replace(fileLink, '').replace(/\/user_uploads\/[^\s)]+/g, 'вложение'),
+    files: files.map((_, index) => index + 1), file_names: files.map(file => file.filename),
     conversation: members ? { key: members.map(member => member.id).join(','),
       participants: members.map(member => member.full_name) } : null
   };

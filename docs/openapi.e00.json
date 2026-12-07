@@ -544,6 +544,32 @@
         }
       }
     },
+    "/api/v1/messages/with-file": {
+      "post": {
+        "summary": "Отправить один файл в личный чат, группу или тему канала",
+        "parameters": [{"$ref": "#/components/parameters/PlatformOrigin"}, {
+          "name": "Idempotency-Key", "in": "header", "required": true,
+          "schema": {"type": "string", "format": "uuid"}
+        }],
+        "requestBody": {"required": true, "content": {"multipart/form-data": {"schema": {
+          "type": "object", "properties": {
+            "payload": {"type": "string", "description": "JSON в формате SendMessage с полем filename до 120 символов. content может быть пустой строкой."},
+            "file": {"type": "string", "format": "binary", "description": "Непустой PDF, DOCX или TXT до 5 МиБ."}
+          }, "required": ["payload", "file"], "additionalProperties": false
+        }}}},
+        "responses": {
+          "201": {"description": "Сообщение отправлено или найден предыдущий результат", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ChatId"}}}},
+          "400": {"description": "Неверный запрос, ключ повтора или пустой файл"},
+          "401": {"description": "Требуется активная сессия"},
+          "403": {"description": "Недопустимый источник запроса"},
+          "404": {"description": "Чат, сообщение или учётная запись участника недоступны"},
+          "409": {"description": "Ключ использован с другими данными или отправка ещё не подтверждена"},
+          "413": {"description": "Файл превышает 5 МиБ"},
+          "415": {"description": "Неподдерживаемый тип или неверное содержимое"},
+          "503": {"description": "Зависимость недоступна до начала отправки"}
+        }
+      }
+    },
     "/api/v1/messages/{id}": {
       "get": {
         "summary": "Доступное сообщение",
@@ -631,6 +657,7 @@
         "responses": {
           "200": {
             "description": "Запрос выполнен",
+            "headers": {"Content-Disposition": {"schema": {"type": "string"}, "description": "Скачивание с нормализованным именем файла в UTF-8."}},
             "content": {
               "application/octet-stream": {
                 "schema": {
@@ -2469,6 +2496,7 @@
               "minimum": 1
             }
           },
+          "file_names": {"type": "array", "items": {"type": "string"}, "description": "Отображаемые имена в порядке номеров из files."},
           "conversation": {
             "type": ["object", "null"],
             "properties": {
@@ -2487,6 +2515,7 @@
           "topic",
           "content",
           "files",
+          "file_names",
           "conversation"
         ],
         "additionalProperties": false

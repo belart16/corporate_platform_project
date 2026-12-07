@@ -39,22 +39,28 @@ export async function fetchUpstream(origin: string, path: string, init: RequestI
   }
 }
 
-export async function download(response: Response, target: ServerResponse, authorize: () => Promise<void>) {
-  const sizeLimit = 5 * 1024 * 1024;
-  if (!response.body || Number(response.headers.get('content-length')) > sizeLimit) {
+export const attachmentLimit = 5 * 1024 * 1024;
+
+export function safeAttachmentName(value: string) {
+  return value.normalize('NFC').replace(/[^\p{L}\p{M}\p{N} ._-]/gu, '_').trim().replace(/^\.+/, '').slice(0, 120)
+    .replace(/\p{Surrogate}/gu, '');
+}
+
+export async function download(response: Response, target: ServerResponse, authorize: () => Promise<void>, filename?: string) {
+  if (!response.body || Number(response.headers.get('content-length')) > attachmentLimit) {
     throw new BadRequestException('Размер файла превышает 5 МиБ');
   }
   const chunks: Buffer[] = [];
   let bytes = 0;
   for await (const chunk of response.body) {
     bytes += chunk.length;
-    if (bytes > sizeLimit) throw new BadRequestException('Размер файла превышает 5 МиБ');
+    if (bytes > attachmentLimit) throw new BadRequestException('Размер файла превышает 5 МиБ');
     chunks.push(Buffer.from(chunk));
   }
   await authorize();
   target.writeHead(200, {
     'Content-Type': 'application/octet-stream',
-    'Content-Disposition': 'attachment',
+    'Content-Disposition': filename ? `attachment; filename*=UTF-8''${encodeURIComponent(filename)}` : 'attachment',
     'X-Content-Type-Options': 'nosniff',
     'Cache-Control': 'private, no-store'
   });

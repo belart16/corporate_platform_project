@@ -1,0 +1,82 @@
+import { expect, test, type Browser } from '@playwright/test';
+import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { setTimeout } from 'node:timers/promises';
+import { parseEnv } from 'node:util';
+
+async function login(browser: Browser, origin: string, letter: 'A' | 'B' | 'C') {
+  const context = await browser.newContext({ baseURL: origin, extraHTTPHeaders: { Origin: origin } });
+  const data = { email: `person-${letter.toLowerCase()}@example.test`,
+    password: parseEnv(readFileSync('.env.integration', 'utf8'))[`E00_PERSON_${letter}_PASSWORD`] };
+  let response = await context.request.post('/api/v1/auth/login', { data });
+  if (response.status() === 429) {
+    await response.dispose();
+    await setTimeout(60_000);
+    response = await context.request.post('/api/v1/auth/login', { data });
+  }
+  expect(response.status()).toBe(201);
+  return { context, api: context.request, id: (await response.json()).id as string };
+}
+
+const endpoint = '/api/v1/messages/with-file';
+
+test('US-007 файл в личном чате и группе, проверка байтов и прямой ссылки', async ({ browser, baseURL }) => {
+  const origin = new URL(baseURL!);
+  test.skip(origin.protocol !== 'http:' || !['localhost', '127.0.0.1'].includes(origin.hostname),
+    'Для проверки нужен локальный синтетический контур.');
+  test.setTimeout(150_000);
+  const a = await login(browser, origin.origin, 'A');
+  const b = await login(browser, origin.origin, 'B');
+  const c = await login(browser, origin.origin, 'C');
+  try {
+    const key = randomUUID();
+    const filename = 'Синтетический документ.txt';
+    const bytes = Buffer.from(`Вложение US-007 ${key}`, 'utf8');
+    const headers = { 'Idempotency-Key': key };
+    const payload = JSON.stringify({ recipientId: b.id, content: '', filename });
+    const file = { name: 'upload', mimeType: 'application/octet-stream', buffer: bytes };
+    const options = { headers, multipart: { payload, file } };
+    expect((await a.api.post(endpoint, { ...options, headers: { ...headers, Origin: 'https://other.example.test' } })).status()).toBe(403);
+    const sent = await a.api.post(endpoint, options);
+    expect(sent.status()).toBe(201);
+    const { id } = await sent.json();
+    expect(await (await a.api.post(endpoint, options)).json()).toEqual({ id });
+    expect((await a.api.post(endpoint, { headers, multipart: { payload, file: { ...file, buffer: Buffer.from('Другие байты') } } })).status()).toBe(409);
+
+    const path = `/api/v1/messages/${id}/files/1`;
+    const incoming = await b.api.get(path);
+    expect(incoming.status()).toBe(200);
+    expect(await incoming.body()).toEqual(bytes);
+    expect(incoming.headers()['content-disposition']).toContain(encodeURIComponent(filename));
+    expect(incoming.headers()['x-content-type-options']).toBe('nosniff');
+    expect((await c.api.get(path)).status()).toBe(404);
+    expect((await b.api.get(`/api/v1/messages/${id}/files/2`)).status()).toBe(404);
+    const visitor = await browser.newContext({ baseURL: origin.origin });
+    try { expect((await visitor.request.get(path)).status()).toBe(401); }
+    finally { await visitor.close(); }
+
+    const page = await a.context.newPage();
+    await page.goto('/');
+    await page.getByLabel('Исполнитель', { exact: true }).check();
+    await page.getByLabel('Наблюдатель', { exact: true }).check();
+    await page.getByLabel('Файл', { exact: true }).setInputFiles({ name: filename, mimeType: 'text/plain', buffer: bytes });
+    await page.getByLabel('Сообщение', { exact: true }).fill('Синтетическая подпись US-007 ' + key);
+    const groupPost = page.waitForResponse(item => item.url().endsWith(endpoint) && item.request().method() === 'POST');
+    await page.getByRole('button', { name: 'Отправить сообщение' }).click();
+    const grouped = await groupPost;
+    expect(grouped.status()).toBe(201);
+    const groupFile = `/api/v1/messages/${(await grouped.json()).id}/files/1`;
+    expect(await (await c.api.get(groupFile)).body()).toEqual(bytes);
+    await expect(page.getByRole('link', { name: new RegExp(filename) }).last()).toBeVisible();
+
+    const invalid = (name: string, buffer: Buffer) => a.api.post(endpoint, {
+      headers: { 'Idempotency-Key': randomUUID() }, multipart: { payload: JSON.stringify({ recipientId: b.id, content: '', filename: name }),
+        file: { ...file, buffer } }
+    });
+    expect((await invalid('not-a-pdf.pdf', bytes)).status()).toBe(415);
+    expect((await invalid('empty.txt', Buffer.alloc(0))).status()).toBe(400);
+    expect((await invalid('over.txt', Buffer.alloc(5 * 1024 * 1024 + 1, 0x41))).status()).toBe(413);
+  } finally {
+    await Promise.all([a, b, c].map(user => user.context.close()));
+  }
+});
