@@ -10,7 +10,7 @@
   display: grid;
   flex: 1;
   min-height: 0;
-  grid-template-columns: minmax(16rem, 3fr) minmax(0, 7fr);
+  grid-template-columns: var(--workspace-split);
   overflow: hidden;
   padding: 0;
 }
@@ -29,16 +29,7 @@
 .fjord-chat .chat-tools-row,
 .fjord-chat .chat-search,
 .fjord-chat .chat-tabs { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
-.fjord-chat .chat-search { flex: 1; position: relative; }
-.fjord-chat .chat-search input { width: 100%; padding-inline-end: 2.75rem; }
-.fjord-chat .chat-search button {
-  position: absolute;
-  inset-inline-end: 2px;
-  min-height: calc(var(--control-height) - 4px);
-  inline-size: calc(var(--control-height) - 4px);
-  background: transparent;
-  border-color: transparent;
-}
+.fjord-chat .chat-search { flex: 1; }
 .fjord-chat .chat-tabs { flex-wrap: wrap; gap: var(--space-1); margin-block-start: var(--space-2); }
 .fjord-chat .chat-tabs button { font-size: .9375rem; padding-inline: var(--space-2); border-color: transparent; min-height: 2.25rem; }
 .fjord-chat .chat-tabs button[aria-pressed="true"] { color: var(--accent-ink); background: var(--selected); border-color: var(--control); }
@@ -90,10 +81,11 @@
 .fjord-chat .chat-chevron .icon { width: 1rem; height: 1rem; }
 .fjord-chat .chat-row[aria-expanded="true"] .chat-chevron { transform: rotate(90deg); }
 .fjord-chat .chat-topics { margin-inline-start: 1.75rem; margin-block-end: var(--space-2); border-inline-start: 1px solid var(--line); }
-.fjord-chat .chat-topic-row { font-size: .9375rem; overflow-wrap: anywhere; }
+.fjord-chat .chat-topic-row { min-block-size: var(--control-height); font-size: .9375rem; }
+.fjord-chat .chat-topic-row .chat-row-aside { display: flex; align-items: center; gap: var(--space-2); }
+.fjord-chat .chat-topic-row .chat-row-text { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .fjord-chat .chat-create-topic { color: var(--accent-ink); }
 .fjord-chat .chat-create-topic .icon { inline-size: 1rem; block-size: 1rem; }
-.fjord-chat .chat-topics li > small { display: block; padding: var(--space-2); }
 .fjord-chat :is(.chat-older-conversations, .chat-sidebar-scroll > .feedback) { margin: var(--space-3); }
 .fjord-chat .chat-back { display: none; }
 
@@ -159,13 +151,9 @@
   align-items: end;
   justify-items: stretch;
 }
-.fjord-chat .chat-composer-status,
-.fjord-chat .fjord-composer #chat-file-limits,
-.fjord-chat .fjord-composer .selected-attachments { grid-column: 1 / -1; }
-.fjord-chat .fjord-composer #chat-file-limits,
-.fjord-chat .fjord-composer .selected-attachments { grid-row: auto; }
 .fjord-chat .chat-composer-main > .icon-button { width: 2.75rem; height: 2.75rem; }
-.fjord-chat .chat-attach { grid-row: 1; grid-column: 1; background: transparent; border-color: transparent; }
+.fjord-chat .chat-attach { grid-row: 1; grid-column: 1; position: relative; background: transparent; border-color: transparent; }
+.chat-attach .badge { position: absolute; inset: .125rem .0625rem auto auto; padding: 0 .25rem; font-size: .6875rem; }
 .fjord-chat .fjord-composer textarea {
   grid-row: 1;
   grid-column: 2;
@@ -181,13 +169,26 @@
   scrollbar-width: none;
 }
 .fjord-chat .chat-send { grid-row: 1; grid-column: 3; }
-.fjord-chat .selected-attachments { max-height: 14dvh; overflow-y: auto; }
+.chat-file-dialog { max-width: 27rem; }
+.chat-file-dialog .selected-attachments { inline-size: 100%; max-height: 30dvh; }
+.chat-file-dialog .selected-attachments li { justify-content: flex-start; }
+.chat-file-dialog .selected-attachments li > div { flex: 1; }
+.chat-file-dialog .selected-attachments .icon-button { min-height: 2rem; width: 2rem; border-color: transparent; }
+.chat-file-symbol { display: grid; place-items: center; flex: none; width: 2.5rem; height: 2.5rem;
+  border-radius: var(--radius-control); color: var(--accent-ink); background: var(--selected); }
+.chat-file-caption { display: flex; align-items: flex-end; justify-self: stretch; gap: var(--space-2);
+  padding: var(--space-2); border: 1px solid var(--control); border-radius: var(--radius-control); }
+.chat-file-caption textarea { flex: 1; border: 0; min-height: 3.25rem; resize: vertical; }
+.chat-file-caption:has(textarea:focus-visible) { outline: 3px solid var(--focus); outline-offset: 3px; }
+.chat-file-caption textarea:focus-visible { outline: none; }
 
 .chat-action-menu { position: fixed; z-index: 20; inline-size: min(15rem, calc(100vw - 1rem)); padding: var(--space-1);
   display: grid; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-control); box-shadow: var(--shadow-dialog); }
 .chat-action-menu button.secondary { justify-content: start; padding-inline: var(--space-3); text-align: start;
   border-color: transparent; min-height: 2.5rem; font-weight: 500; }
 .chat-action-menu button.secondary:hover { background: var(--selected); }
+.chat-action-menu button.secondary.danger, button.secondary.danger { color: var(--error-ink); }
+.chat-action-menu button.secondary.danger:hover, button.secondary.danger:enabled:hover { background: var(--error-bg); }
 .chat-avatar-tint { display: inline-flex; flex: none; }
 .chat-room-image { aspect-ratio: 1; object-fit: cover; }
 .fjord-chat [data-tint="blue"] { --room-tint: #dce8f9; }
@@ -209,6 +210,13 @@
 .room-people li { display: flex; justify-content: space-between; align-items: center; gap: var(--space-2); padding: var(--space-2) 0;
   border-bottom: 1px solid var(--line); }
 .room-people li > :is(span,label) { display: flex; gap: var(--space-2); align-items: center; overflow-wrap: anywhere; }
+.room-participant-dialog { margin-block-start: max(var(--space-4), 10dvh); }
+.room-participant-dialog .room-form { justify-items: stretch; }
+.room-participant-dialog .room-people { max-height: min(48dvh, 30rem); }
+.room-participant-dialog .room-people li { padding: 0; }
+.room-participant-dialog .room-people label { width: 100%; cursor: pointer; padding: var(--space-2); }
+.room-participant-dialog .room-people label:hover { background: var(--quiet); }
+.room-participant-dialog .actions { justify-content: flex-end; }
 .room-summary { display: flex; align-items: center; gap: var(--space-3); }
 .room-members { border-top: 1px solid var(--line); padding-top: var(--space-3); margin-top: var(--space-3); }
 .room-members h3 { margin: 0; }

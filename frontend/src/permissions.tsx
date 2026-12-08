@@ -4,7 +4,7 @@ import { Badge, Dialog, Feedback } from './ui';
 const labels = {
   mail_read: 'Чтение ящика', mail_reply: 'Ответ из ящика', mail_assign: 'Назначение поручений из ящика',
   department_tasks: 'Просмотр поручений отдела', mail_material: 'Статья и выбранные файлы',
-  department_channels: 'Управление каналами отдела'
+  department_channels: 'Управление каналами отдела', task_create: 'Создание поручений без письма'
 };
 type Operation = keyof typeof labels;
 type Person = { id: string; display_name: string; email: string; department_id: string | null; staff_role: string | null; active: boolean };
@@ -46,6 +46,7 @@ export function Permissions({ personId, request, fail }: { personId?: string; re
   const relevantScopes = catalog?.scopes.filter(scope => scope.department_id === employee?.department_id) ?? [];
   const operations = (Object.keys(labels) as Operation[]).filter(operation =>
     (catalog?.director || relevantScopes.some(scope => scope.operation === operation)) &&
+    (operation !== 'task_create' || mode === 'grant') &&
     (operation !== 'department_channels' || mode === 'delegation') &&
     (operation !== 'department_tasks' || mode === 'delegation' || employee?.staff_role === 'head'));
 
@@ -119,6 +120,7 @@ function PermissionForm({ mode, catalog, scopes, employee, operations, request, 
   const [department, setDepartment] = useState('');
   const material = mode === 'grant' && operation === 'mail_material';
   const departmentOperation = operation === 'department_tasks' || operation === 'department_channels';
+  const mailboxOperation = !departmentOperation && operation !== 'task_create';
   const groups = catalog.mailboxes.filter(box => catalog.director || scopes.some(scope =>
     scope.operation === operation && scope.group_id === box.group_id));
   const selectedGroup = groups.find(box => box.group_id === group) ?? groups[0];
@@ -140,9 +142,9 @@ function PermissionForm({ mode, catalog, scopes, employee, operations, request, 
 
   function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!selectedGroup && !departmentOperation) return;
+    if (!selectedGroup && mailboxOperation) return;
     const data = new FormData(event.currentTarget);
-    submit({ userId: employee.id, operation, ...(departmentOperation ? {} : { groupId: selectedGroup?.group_id }),
+    submit({ userId: employee.id, operation, ...(mailboxOperation ? { groupId: selectedGroup?.group_id } : {}),
       ...(mode === 'delegation' ? { departmentId: department } : departmentOperation ? { departmentId: employee.department_id } : {}),
       ...(material ? { sourceId: source, attachmentIds: data.getAll('files').map(Number) } : {}) });
   }
@@ -158,7 +160,7 @@ function PermissionForm({ mode, catalog, scopes, employee, operations, request, 
       <option value="">Выберите подразделение</option>
       {catalog.departments.map(unit => <option key={unit.id} value={unit.id}>{unit.name}</option>)}
     </select></label>}
-    {!departmentOperation && <label>Общий ящик<select value={selectedGroup?.group_id ?? ''} onChange={event => {
+    {mailboxOperation && <label>Общий ящик<select value={selectedGroup?.group_id ?? ''} onChange={event => {
       setGroup(event.target.value); setSource('');
     }}>
       {groups.map(box => <option key={box.group_id} value={box.group_id}>{box.address}</option>)}
@@ -172,7 +174,7 @@ function PermissionForm({ mode, catalog, scopes, employee, operations, request, 
       {files.map(file => <label className="check" key={file.id}><input type="checkbox" name="files" value={file.id} />{file.filename}</label>)}
     </fieldset>}
     <div className="staff-actions">
-      <button disabled={busy || !operation || (!departmentOperation && !selectedGroup) || (material && !files)}>
+      <button disabled={busy || !operation || (mailboxOperation && !selectedGroup) || (material && !files)}>
         {mode === 'grant' ? 'Сохранить право' : 'Сохранить полномочие'}
       </button>
       <button type="button" className="secondary" disabled={busy} onClick={cancel}>Отмена</button>

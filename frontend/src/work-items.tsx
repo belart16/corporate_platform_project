@@ -1,15 +1,16 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import type { Request } from './chat-history';
-import { Badge, Feedback, Icon } from './ui';
+import { Badge, CloseButton, Dialog, Feedback, Icon, SearchField } from './ui';
 import './fjord-work-items.css';
 
 type Person = { id: string; display_name: string };
 type Mail = { id: string; mailbox: string; subject: string; sender?: string | null; created_at?: string | null };
 type Materials = { mailbox: string; subject: string; body: string; files: { id: number; filename: string }[] };
 type Article = Mail & Materials & { canAssign: boolean; canReply: boolean; assignees?: Person[] };
+type TaskFile = { id: string; filename: string; size: number };
 type Task = { id: string; creator_id: string; assignee_id: string; creator_name?: string; assignee_name?: string;
   source_id: string | null; instruction: string; due_at: string; result: string | null; result_at: string | null;
-  result_files?: { id: string; filename: string; size: number }[] };
+  result_files?: TaskFile[]; instruction_files?: TaskFile[] };
 type Notice = { task_id: string };
 type TaskScope = 'mine' | 'set' | 'all';
 type MailAction = 'assign' | 'reply';
@@ -44,6 +45,72 @@ function Recipient({ people }: { people: Person[] }) {
     <option value="" disabled>Выберите сотрудника</option>
     {people.map(person => <option value={person.id} key={person.id}>{person.display_name}</option>)}
   </select>;
+}
+
+const taskFileLimits = 'До 5 файлов, всего до 100 МиБ.';
+
+function taskFileError(files: File[]) {
+  return files.length > 5 ? 'Приложите не более пяти файлов.' :
+    files.reduce((total, file) => total + file.size, 0) > 100 * 1024 * 1024 ? 'Вложения вместе превышают 100 МиБ.' : '';
+}
+
+function taskRequest(payload: object, files: File[]) {
+  if (!files.length) return payload;
+  const data = new FormData();
+  for (const file of files) data.append('file', file, 'upload');
+  data.set('payload', JSON.stringify({ ...payload, filenames: files.map(file => file.name) }));
+  return data;
+}
+
+function TaskFilePicker({ label, files, change, disabled }: { label: string; files: File[]; change: (files: File[]) => void; disabled: boolean }) {
+  const picker = useRef<HTMLInputElement>(null);
+  const error = taskFileError(files);
+  return <>
+    <button type="button" className="secondary" disabled={disabled} aria-description={taskFileLimits}
+      onClick={() => picker.current?.click()}><Icon name="clip" />Добавить файлы</button>
+    <input ref={picker} type="file" multiple hidden disabled={disabled} aria-label={label} onChange={event => {
+      change([...files, ...Array.from(event.currentTarget.files ?? [])]);
+      event.currentTarget.value = '';
+    }} />
+    {files.length > 0 && <ul className="fjord-task-selected-files" aria-label={`Выбранные ${label.toLocaleLowerCase('ru-RU')}`}>
+      {files.map((file, index) => <li key={`${index}:${file.name}`}>
+        <span>{file.name}</span>
+        <button type="button" className="secondary icon-button" disabled={disabled} aria-label={`Удалить ${file.name}`}
+          onClick={() => change(files.filter((_, position) => position !== index))}><Icon name="close" /></button>
+      </li>)}
+    </ul>}
+    {error && <Feedback tone="error">{error}</Feedback>}
+  </>;
+}
+
+function TaskFields({ people, article, files, change, disabled }: { people: Person[]; article?: Article; files: File[];
+  change: (files: File[]) => void; disabled: boolean }) {
+  return <>
+    <label>Исполнитель<Recipient people={people} /></label>
+    <label>Инструкция<textarea name="instruction" maxLength={4000} required disabled={disabled} /></label>
+    <label>Срок<input type="datetime-local" name="dueAt" required disabled={disabled} /></label>
+    {!!article?.files.length && <fieldset><legend>Материалы для исполнителя</legend>
+      {article.files.map(file => <label className="check" key={file.id}>
+        <input type="checkbox" name="files" value={file.id} disabled={disabled} />{file.filename}
+      </label>)}
+    </fieldset>}
+    <TaskFilePicker label="Файлы поручения" files={files} change={change} disabled={disabled} />
+  </>;
+}
+
+function taskPayload(data: FormData, sourceId?: string) {
+  const due = new Date(String(data.get('dueAt')));
+  if (!Number.isFinite(due.valueOf())) throw new Error('Укажите срок');
+  return { ...(sourceId ? { sourceId } : {}), assigneeId: data.get('recipient'), instruction: data.get('instruction'),
+    dueAt: due.toISOString(), attachmentIds: data.getAll('files').map(Number) };
+}
+
+type WorkRequestIntent = { data: string; files: File[]; key: string };
+
+function requestIntent(payload: object, files: File[], prior?: WorkRequestIntent) {
+  const data = JSON.stringify(payload);
+  return prior?.data === data && prior.files.length === files.length && prior.files.every((file, index) => file === files[index])
+    ? prior : { data, files, key: crypto.randomUUID() };
 }
 
 export function Inbox({ id, people, openArticle, openTask, fail, request }: {
@@ -85,11 +152,8 @@ export function Inbox({ id, people, openArticle, openTask, fail, request }: {
     <div className="panel fjord-mail-work">
       <section ref={list} className="fjord-mail-list" aria-label="Список писем">
         <div className="fjord-mail-tools">
-          <label className="fjord-search">
-            <Icon name="search" />
-            <span className="sr-only">Поиск по загруженным письмам</span>
-            <input type="search" placeholder="Поиск по письмам" value={query} onChange={event => setQuery(event.target.value)} />
-          </label>
+          <SearchField label="Поиск по загруженным письмам" placeholder="Поиск по письмам" value={query}
+            onChange={event => setQuery(event.target.value)} />
           {boxes.length > 1 && <label className="fjord-mailbox">
             <span className="sr-only">Почтовый ящик</span>
             <select value={box} onChange={event => setBox(event.target.value)}>
@@ -117,16 +181,12 @@ export function Inbox({ id, people, openArticle, openTask, fail, request }: {
       {article ? <MailReader key={article.id} article={article} people={people} back={() => openArticle()} openTask={openTask}
         request={request} fail={fail} /> :
         <div className="fjord-mail-reader">
-          {id && <div className="fjord-work-actions"><Back onClick={() => openArticle()} /></div>}
+          {id && <div className="fjord-work-actions fjord-mail-actions"><CloseButton label="Закрыть письмо" onClick={() => openArticle()} /></div>}
           <div className="fjord-work-empty">{pending ? <Feedback>Загрузка письма…</Feedback> :
             !id && <Feedback tone="empty">Выберите письмо.</Feedback>}</div>
         </div>}
     </div>
   </section>;
-}
-
-function Back({ onClick }: { onClick: () => void }) {
-  return <button type="button" className="secondary fjord-work-back" onClick={onClick}><Icon name="back" />Назад</button>;
 }
 
 function MailReader({ article, people, back, openTask, request, fail }: {
@@ -136,7 +196,8 @@ function MailReader({ article, people, back, openTask, request, fail }: {
   const [mode, setMode] = useState<MailAction>();
   const [sending, setSending] = useState(false);
   const [status, setStatus] = useState('');
-  const [intent, setIntent] = useState<{ data: string; key: string }>();
+  const [intent, setIntent] = useState<WorkRequestIntent>();
+  const [taskFiles, setTaskFiles] = useState<File[]>([]);
   const heading = useRef<HTMLHeadingElement>(null);
   const form = useRef<HTMLFormElement>(null);
   const replyAction = useRef<HTMLButtonElement>(null);
@@ -157,17 +218,16 @@ function MailReader({ article, people, back, openTask, request, fail }: {
     event.preventDefault();
     if (sending) return;
     const data = new FormData(event.currentTarget);
-    const due = new Date(String(data.get('dueAt')));
-    if (mode === 'assign' && !Number.isFinite(due.valueOf())) { fail(new Error('Укажите срок')); return; }
-    const payload = mode === 'reply' ? { sourceId: article.id, body: data.get('body'), confirmed: data.has('confirmed') }
-      : { sourceId: article.id, assigneeId: data.get('recipient'), instruction: data.get('instruction'),
-        dueAt: due.toISOString(), attachmentIds: data.getAll('files').map(Number) };
-    const serialized = JSON.stringify(payload);
-    const pending = intent?.data === serialized ? intent : { data: serialized, key: crypto.randomUUID() };
-    setIntent(pending);
+    const files = mode === 'assign' ? taskFiles : [];
+    if (taskFileError(files)) return;
     setSending(true);
     try {
-      const result = await request<{ id: string; status: string }>(mode === 'reply' ? '/mail/replies' : '/tasks', 'POST', payload, pending.key);
+      const payload = mode === 'reply' ? { sourceId: article.id, body: data.get('body'), confirmed: data.has('confirmed') }
+        : taskPayload(data, article.id);
+      const pending = requestIntent(payload, files, intent);
+      setIntent(pending);
+      const result = await request<{ id: string; status: string }>(mode === 'reply' ? '/mail/replies' : '/tasks', 'POST',
+        taskRequest(payload, files), pending.key);
       if (!active.current) return;
       if (mode === 'reply') {
         setStatus(result.status === 'accepted' ? 'Zammad принял ответ.' : 'Требуется проверить доставку.');
@@ -182,19 +242,19 @@ function MailReader({ article, people, back, openTask, request, fail }: {
   }
 
   return <article className="fjord-mail-reader" aria-label="Письмо">
-    <header className="fjord-work-actions">
-      <Back onClick={back} />
+    <header className="fjord-work-actions fjord-mail-actions">
       {article.canReply && <button ref={replyAction} type="button" disabled={sending} aria-expanded={mode === 'reply'}
         onClick={() => setMode(mode === 'reply' ? undefined : 'reply')}>Ответить</button>}
       {article.canAssign && <button ref={assignAction} type="button" className="secondary" disabled={sending} aria-expanded={mode === 'assign'}
         onClick={() => setMode(mode === 'assign' ? undefined : 'assign')}>Создать поручение</button>}
+      <CloseButton label="Закрыть письмо" onClick={back} />
     </header>
     <div className="pane-scroll fjord-letter" tabIndex={0} role="region" aria-label="Содержимое письма">
       <Badge tone="info">{article.mailbox}</Badge>
       <h3 ref={heading} tabIndex={-1}>{article.subject}</h3>
       {(article.sender || article.created_at) && <dl className="fjord-facts">
         {article.sender && <><dt>От</dt><dd>{article.sender}</dd></>}
-        {article.created_at && <><dt>Зарегистрировано</dt><dd><DateTime value={article.created_at} /></dd></>}
+        {article.created_at && <><dt>Дата</dt><dd><DateTime value={article.created_at} /></dd></>}
       </dl>}
       {status && <Feedback>{status}</Feedback>}
       {mode && <form className="fjord-letter-form" aria-labelledby="fjord-mail-form-heading" ref={form} key={mode}
@@ -205,17 +265,11 @@ function MailReader({ article, people, back, openTask, request, fail }: {
           <label className="check"><input type="checkbox" name="confirmed" required disabled={sending} />Подтверждаю отправку в тестовый ящик</label>
         </> : <>
           <h4 id="fjord-mail-form-heading">Новое поручение</h4>
-          <label>Исполнитель<Recipient people={article.assignees ?? people} /></label>
-          <label>Инструкция<textarea name="instruction" maxLength={4000} required /></label>
-          <label>Срок<input type="datetime-local" name="dueAt" required /></label>
-          {article.files.length > 0 && <fieldset><legend>Материалы для исполнителя</legend>
-            {article.files.map(file => <label className="check" key={file.id}>
-              <input type="checkbox" name="files" value={file.id} />{file.filename}
-            </label>)}
-          </fieldset>}
+          <TaskFields people={article.assignees ?? people} article={article} files={taskFiles} change={setTaskFiles} disabled={sending} />
         </>}
         <div className="fjord-actions">
-          <button disabled={sending}>{mode === 'reply' ? 'Отправить ответ' : 'Назначить поручение'}</button>
+          <button disabled={sending || (mode === 'assign' && Boolean(taskFileError(taskFiles)))}>
+            {mode === 'reply' ? 'Отправить ответ' : 'Назначить поручение'}</button>
           <button type="button" className="secondary" disabled={sending} onClick={() => {
             setMode(undefined);
             (mode === 'reply' ? replyAction : assignAction).current?.focus();
@@ -242,9 +296,9 @@ function taskState(task: Task, now: number) {
   return Date.parse(task.due_at) < now ? 'Просрочено' : 'Ожидает результата';
 }
 
-export function Tasks({ id, user, people = [], openTask, notices, fail, request }: {
+export function Tasks({ id, user, people = [], openTask, notices, fail, request, canCreate }: {
   id: string | null; user: Person; people?: Person[]; openTask: (id?: string) => void; notices: Notice[];
-  fail: (error: unknown) => void; request: Request;
+  fail: (error: unknown) => void; request: Request; canCreate: boolean;
 }) {
   const [tasks, setTasks] = useState<Task[]>();
   const [opened, setOpened] = useState<{ id: string; task?: Task }>();
@@ -252,6 +306,8 @@ export function Tasks({ id, user, people = [], openTask, notices, fail, request 
   const [query, setQuery] = useState('');
   const [overdue, setOverdue] = useState(false);
   const [latestFirst, setLatestFirst] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [taskRevision, setTaskRevision] = useState(0);
   const list = useDetailReturn(id);
   const taskScroll = useRef<HTMLDivElement>(null);
   const selectionPosition = useRef<{ id: string; top: number } | undefined>(undefined);
@@ -276,7 +332,9 @@ export function Tasks({ id, user, people = [], openTask, notices, fail, request 
       setScope(current => current ?? (items.some(task => task.assignee_id === user.id) ? 'mine' : 'all'));
     }).catch(error => { if (active) { setTasks([]); fail(error); } });
     return () => { active = false; };
-  }, [user.id, request, fail]);
+  }, [user.id, request, fail, taskRevision]);
+
+  useEffect(() => { if (!canCreate) setCreating(false); }, [canCreate]);
 
   useEffect(() => {
     if (!id) { setOpened(undefined); return; }
@@ -320,11 +378,11 @@ export function Tasks({ id, user, people = [], openTask, notices, fail, request 
       <div className="fjord-tabs" role="group" aria-label="Категории поручений">
         {scopes.map(item => <button type="button" className="secondary" key={item.id}
           aria-pressed={(scope ?? 'all') === item.id} onClick={() => setScope(item.id)}>{item.label}</button>)}
+        {canCreate && <button className="fjord-task-create" type="button" onClick={() => setCreating(true)}>
+          <Icon name="plus" />Создать поручение</button>}
       </div>
       <div className="fjord-task-tools">
-        <label className="fjord-search"><Icon name="search" /><span className="sr-only">Поиск по поручениям</span>
-          <input type="search" placeholder="Поиск по поручениям" value={query} onChange={event => setQuery(event.target.value)} />
-        </label>
+        <SearchField label="Поиск по поручениям" value={query} onChange={event => setQuery(event.target.value)} />
         <label className="check"><input type="checkbox" checked={overdue} onChange={event => setOverdue(event.target.checked)} />Просроченные</label>
         <label className="fjord-task-sort"><span className="sr-only">Сортировка по сроку</span>
           <select value={latestFirst ? 'late' : 'soon'} onChange={event => setLatestFirst(event.target.value === 'late')}>
@@ -356,10 +414,8 @@ export function Tasks({ id, user, people = [], openTask, notices, fail, request 
     </section>
     {id && <article className="panel fjord-task-detail" aria-label="Поручение">
       <div className="fjord-work-actions fjord-task-detail-actions" role="group" aria-label="Управление поручением">
-        <Back onClick={() => openTask()} />
         {task && <TaskBadge status={taskState(task, now)} />}
-        <button type="button" className="secondary icon-button fjord-task-close" aria-label="Закрыть поручение"
-          title="Закрыть поручение" onClick={() => openTask()}><Icon name="close" /></button>
+        <CloseButton label="Закрыть поручение" onClick={() => openTask()} />
       </div>
       <div className="pane-scroll fjord-task-detail-body" key={id}>
         {opened?.id !== id ? <Feedback>Загрузка поручения…</Feedback> : task &&
@@ -367,7 +423,55 @@ export function Tasks({ id, user, people = [], openTask, notices, fail, request 
             request={request} fail={fail} update={updateTask} />}
       </div>
     </article>}
+    {creating && canCreate && <CreateTask request={request} fail={fail} close={() => setCreating(false)} created={taskId => {
+      setCreating(false);
+      setScope('set');
+      setTaskRevision(value => value + 1);
+      openTask(taskId);
+    }} />}
   </section>;
+}
+
+function CreateTask({ request, fail, close, created }: { request: Request; fail: (error: unknown) => void;
+  close: () => void; created: (id: string) => void }) {
+  const [people, setPeople] = useState<Person[]>();
+  const [files, setFiles] = useState<File[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const intent = useRef<WorkRequestIntent>(undefined);
+  function report(error: unknown) {
+    if (error instanceof Error && 'status' in error && error.status === 401) fail(error);
+    else setError(error instanceof Error ? error.message : 'Не удалось создать поручение.');
+  }
+  useEffect(() => {
+    let active = true;
+    void request<Person[]>('/tasks/assignees').then(items => { if (active) setPeople(items); })
+      .catch(error => { if (active) { setPeople([]); report(error); } });
+    return () => { active = false; };
+  }, [request, fail]);
+
+  return <Dialog title="Новое поручение" close={() => { if (!busy) close(); }}>
+    {!people && <Feedback>Загрузка сотрудников…</Feedback>}
+    {error && <Feedback tone="error">{error}</Feedback>}
+    {!!people?.length && <form className="fjord-task-form" aria-label="Новое поручение" onSubmit={async event => {
+      event.preventDefault();
+      if (busy || taskFileError(files)) return;
+      const data = new FormData(event.currentTarget);
+      setBusy(true);
+      setError('');
+      try {
+        const payload = taskPayload(data);
+        const pending = requestIntent(payload, files, intent.current);
+        intent.current = pending;
+        created((await request<{ id: string }>('/tasks', 'POST', taskRequest(payload, files), pending.key)).id);
+      } catch (error) { report(error); }
+      finally { setBusy(false); }
+    }}>
+      <TaskFields people={people} files={files} change={setFiles} disabled={busy} />
+      <div className="fjord-actions"><button className="secondary" type="button" disabled={busy} onClick={close}>Отмена</button>
+        <button disabled={busy || Boolean(taskFileError(files))}>Назначить поручение</button></div>
+    </form>}
+  </Dialog>;
 }
 
 function TaskBadge({ status }: { status: ReturnType<typeof taskState> }) {
@@ -385,23 +489,15 @@ function TaskDetails({ task, user, creator, assignee, request, fail, update }: {
   const [files, setFiles] = useState<File[]>([]);
   const [result, setResult] = useState('');
   const heading = useRef<HTMLHeadingElement>(null);
-  const picker = useRef<HTMLInputElement>(null);
   const path = `/tasks/${task.id}`;
-  const fileError = files.length > 5 ? 'Приложите не более пяти файлов.' :
-    files.reduce((total, file) => total + file.size, 0) > 100 * 1024 * 1024 ? 'Вложения вместе превышают 100 МиБ.' : '';
-  const canSubmit = !sending && !fileError && Boolean(result.trim() || files.length);
+  const canSubmit = !sending && !taskFileError(files) && Boolean(result.trim() || files.length);
 
   useEffect(() => { heading.current?.focus({ preventScroll: true }); }, []);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!canSubmit) return;
-    let data: FormData | { result: string } = { result };
-    if (files.length) {
-      data = new FormData();
-      for (const file of files) data.append('file', file, 'upload');
-      data.set('payload', JSON.stringify({ result: result.trim() ? result : undefined, filenames: files.map(file => file.name) }));
-    }
+    const data = taskRequest({ result: result.trim() ? result : undefined }, files);
     setSending(true);
     try {
       await request(path + '/result', 'POST', data);
@@ -417,6 +513,11 @@ function TaskDetails({ task, user, creator, assignee, request, fail, update }: {
       <dt>Кому поручено</dt><dd>{assignee || 'Имя недоступно'}</dd>
       <dt>Срок</dt><dd><DateTime value={task.due_at} /></dd>
     </dl>
+    {!!task.instruction_files?.length && <ul className="fjord-file-list fjord-task-instruction-files" aria-label="Файлы поручения">
+      {task.instruction_files.map(file => <li key={file.id}>
+        <a href={`/api/v1${path}/instruction/files/${file.id}`} download={file.filename}><Icon name="clip" />{file.filename}</a>
+      </li>)}
+    </ul>}
     {task.source_id && <>
       <button type="button" className="secondary" aria-expanded={showMaterials} onClick={() => setShowMaterials(value => !value)}>
         {showMaterials ? 'Скрыть материалы письма' : 'Открыть материалы письма'}
@@ -435,21 +536,7 @@ function TaskDetails({ task, user, creator, assignee, request, fail, update }: {
     </section> : task.assignee_id === user.id && <form onSubmit={event => void submit(event)}>
       <label>Результат<textarea name="result" maxLength={4000} value={result} disabled={sending}
         onChange={event => setResult(event.target.value)} /></label>
-      <button type="button" className="secondary" disabled={sending} aria-describedby="fjord-result-file-limits"
-        onClick={() => picker.current?.click()}><Icon name="clip" />Добавить файлы</button>
-      <input ref={picker} type="file" multiple hidden disabled={sending} aria-label="Файлы результата" onChange={event => {
-        setFiles([...files, ...Array.from(event.currentTarget.files ?? [])]);
-        event.currentTarget.value = '';
-      }} />
-      <small className="meta" id="fjord-result-file-limits">До 5 файлов, всего до 100 МиБ.</small>
-      {files.length > 0 && <ul className="fjord-task-selected-files" aria-label="Выбранные файлы результата">
-        {files.map((file, index) => <li key={`${index}:${file.name}`}>
-          <span>{file.name}</span>
-          <button type="button" className="secondary icon-button" disabled={sending} aria-label={`Удалить ${file.name}`}
-            onClick={() => setFiles(files.filter((_, position) => position !== index))}><Icon name="close" /></button>
-        </li>)}
-      </ul>}
-      {fileError && <Feedback tone="error">{fileError}</Feedback>}
+      <TaskFilePicker label="Файлы результата" files={files} change={setFiles} disabled={sending} />
       <button disabled={!canSubmit}>{sending ? 'Отправка…' : 'Представить результат'}</button>
     </form>}
   </>;

@@ -31,6 +31,12 @@ type ManagedChannel = Omit<ChannelMetadata, 'canManage'> & {
 };
 type Credential = Awaited<ReturnType<typeof individual>>;
 
+export function topicName(value: unknown) {
+  const name = text(value, 60).trim();
+  if (!name || name.toLowerCase() === '(no topic)' || /[\r\n]/.test(name)) throw new BadRequestException('Укажите название темы');
+  return name;
+}
+
 export async function channelMetadata(actorId: string, ids: number[]) {
   if (!ids.length) return new Map<number, ChannelMetadata>();
   const { rows } = await db.query<ChannelMetadata & { id: number }>(`SELECT c.id::integer, c.kind, c.avatar,
@@ -102,8 +108,9 @@ export class ChannelManagementController {
   }
 
   private async createChat(request: IncomingMessage, input: unknown, kind: ManagedChannel['kind']) {
-    const data = fields(input, [...settingsFields, 'memberIds', ...(kind === 'channel' ? ['departmentId'] : [])]);
+    const data = fields(input, [...settingsFields, 'memberIds', ...(kind === 'channel' ? ['departmentId', 'firstTopic'] : [])]);
     const departmentId = kind === 'channel' ? uuid(data.departmentId) : null;
+    const firstTopic = data.firstTopic === undefined ? undefined : topicName(data.firstTopic);
     const { avatar, historyForNewMembers = false } = settings(data);
     const name = text(data.name, 60).trim();
     if (data.memberIds !== undefined && (!Array.isArray(data.memberIds) || data.memberIds.length > 100)) {
@@ -141,6 +148,7 @@ export class ChannelManagementController {
       await client.query(`INSERT INTO department_channel (id, name, department_id, created_by, kind, avatar, history_for_new_members)
         VALUES ($1, $2, $3, $4, $5, $6, $7)`, [id, name, departmentId, actor.id, kind, avatar ?? null, historyForNewMembers]);
       await recordMembership(client, id, [actor.id, ...memberIds], actor.id, true);
+      if (firstTopic) await client.query('INSERT INTO channel_topic_draft (channel_id, name) VALUES ($1, $2)', [id, firstTopic]);
       return { id };
     });
   }

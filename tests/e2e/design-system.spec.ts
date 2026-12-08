@@ -50,6 +50,10 @@ test('EN-008 боковая навигация, состояния и досту
   await expect(page.getByRole('button', { name: 'Учётные записи' })).toHaveCount(0);
   await locked.uncheck();
   await expect(menu).toBeVisible();
+  await chat.hover();
+  await expect(mailLabel).toHaveCSS('opacity', '1');
+  await page.getByRole('navigation', { name: 'Разделы' }).getByRole('button', { name: 'Почта', exact: true }).click();
+  await expect(mailLabel).toHaveCSS('opacity', '0');
 
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.setViewportSize({ width: 390, height: 844 });
@@ -86,6 +90,16 @@ test('EN-008 сотрудник открывает личный чат из сп
     .getByRole('button').filter({ hasText: 'person-b@example.test' }).click();
   const card = page.getByRole('region', { name: 'Карточка сотрудника' });
   await expect(card.getByRole('heading', { name: 'Исполнитель', exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Сотрудники', exact: true })).toHaveClass('sr-only');
+  const search = page.getByRole('searchbox', { name: 'Поиск сотрудников' });
+  const list = page.getByRole('list', { name: 'Справочник сотрудников' });
+  expect((await search.boundingBox())!.width).toBeGreaterThan((await list.boundingBox())!.width);
+  expect((await card.boundingBox())!.y).toBe((await list.boundingBox())!.y);
+  expect(await page.getByRole('main').evaluate(node => getComputedStyle(node).scrollbarGutter)).toBe('stable');
+  await card.getByRole('button', { name: 'Закрыть карточку сотрудника' }).click();
+  await expect(card).toHaveCount(0);
+  await expect(list.getByRole('button').filter({ hasText: 'person-b@example.test' })).toBeFocused();
+  await list.getByRole('button').filter({ hasText: 'person-b@example.test' }).click();
   await expect(card.getByRole('button', { name: 'Права доступа' })).toHaveCount(0);
   const opened = page.waitForResponse(response => new URL(response.url()).pathname.startsWith('/api/v1/chat/direct/'));
   await card.getByRole('button', { name: 'Написать' }).click();

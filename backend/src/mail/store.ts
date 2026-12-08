@@ -65,11 +65,15 @@ export async function readAttachment(ref: Reference, fileId: number) {
   return response;
 }
 
+export const mayReplyFromMailbox = `(g.can_reply OR EXISTS (
+  SELECT 1 FROM app_user director WHERE director.id = g.user_id AND director.active AND director.permission_director
+))`;
+
 export async function mailboxReference(actorId: string, sourceId: string, operation: 'read' | 'reply' | 'assign' = 'read'): Promise<Reference> {
   const { rows: [ref] } = await db.query<Reference>(
     `SELECT a.*, m.address FROM mail_article a JOIN mailbox m USING (group_id)
      JOIN mailbox_access g USING (group_id) WHERE a.id = $1 AND g.user_id = $2 AND g.can_read
-     AND ($3 <> 'reply' OR g.can_reply) AND ($3 <> 'assign' OR g.can_assign)`,
+     AND ($3 <> 'reply' OR ${mayReplyFromMailbox}) AND ($3 <> 'assign' OR g.can_assign)`,
     [sourceId, actorId, operation]
   );
   if (!ref) throw new NotFoundException();
@@ -83,7 +87,7 @@ export async function materialReference(actorId: string, sourceId: string, attac
       SELECT attachment_ids FROM business_grant WHERE user_id = $1 AND source_id = $2 AND revoked_at IS NULL
       UNION ALL SELECT attachment_ids FROM task WHERE assignee_id = $1 AND source_id = $2
     )
-    SELECT a.*, m.address, COALESCE(g.can_read, false) AS can_read, COALESCE(g.can_reply, false) AS can_reply,
+    SELECT a.*, m.address, COALESCE(g.can_read, false) AS can_read, COALESCE(${mayReplyFromMailbox}, false) AS can_reply,
       COALESCE(g.can_assign, false) AS can_assign, EXISTS (SELECT 1 FROM materials) AS materials,
       ARRAY(SELECT DISTINCT unnest(attachment_ids) FROM materials) AS allowed
     FROM mail_article a JOIN mailbox m USING (group_id)

@@ -57,6 +57,7 @@ test('US-006 управление закрытым каналом, темы и �
   const suffix = randomUUID().slice(0, 8);
   const name = 'T-003 US-006 ' + suffix;
   const topic = 'Поставка ' + suffix;
+  const firstTopic = 'План ' + suffix;
   const message = 'Проверка канала ' + suffix;
   const hidden = 'Сообщение после исключения ' + suffix;
   let delegation: string | undefined;
@@ -98,6 +99,7 @@ test('US-006 управление закрытым каналом, темы и �
     await aPage.getByRole('button', { name: 'Создать канал', exact: true }).click();
     await aPage.getByLabel('Подразделение', { exact: true }).selectOption(department.id);
     await aPage.getByLabel('Название канала').fill(name);
+    await aPage.getByLabel('Название первой темы').fill(firstTopic);
     const create = aPage.waitForResponse(item => item.url().endsWith(management) && item.request().method() === 'POST');
     await aPage.getByRole('button', { name: 'Далее', exact: true }).click();
     await aPage.getByRole('button', { name: 'Создать', exact: true }).click();
@@ -111,11 +113,13 @@ test('US-006 управление закрытым каналом, темы и �
     const listed = async (api: typeof a.api) => (await (await api.get('/api/v1/channels')).json()).map((channel: { id: number }) => channel.id);
     expect(await (await a.api.get(members)).json()).toEqual([expect.objectContaining({ id: a.id })]);
     expect(await listed(a.api)).toContain(id);
-    expect((await a.api.get(channelPath + '/topics')).status()).toBe(200);
+    expect(await (await a.api.get(channelPath + '/topics')).json()).toContain(firstTopic);
+    await expect(aPage.getByRole('region', {name:'Канал ' + name}).getByText(firstTopic, { exact: true })).toBeVisible();
     expect(await listed(b.api)).not.toContain(id);
     expect(await listed(director.api)).not.toContain(id);
     expect((await director.api.get(members)).status()).toBe(200);
     expect((await director.api.get(channelPath + '/topics')).status()).toBe(404);
+    expect((await director.api.post(channelPath + '/topics', { data: { name: 'Нет доступа' } })).status()).toBe(404);
     expect((await c.api.get(members)).status()).toBe(404);
     expect((await a.api.post(members, { data: { userId: director.id, subscribed: true } })).status()).toBe(403);
     expect((await director.api.post(management, { data: channelInput })).status()).toBe(400);
@@ -132,7 +136,10 @@ test('US-006 управление закрытым каналом, темы и �
     if (await channelButton(aPage).getAttribute('aria-expanded') !== 'true') await selectChannel(aPage);
     await selectChannel(bPage);
     await aPage.getByRole('button', { name: 'Новая тема', exact: true }).click();
-    await aPage.getByLabel('Название темы').fill(topic);
+    const topicDialog = aPage.getByRole('dialog', { name: 'Новая тема' });
+    await topicDialog.getByLabel('Название темы').fill(topic);
+    await topicDialog.getByRole('button', { name: 'Создать тему', exact: true }).click();
+    await expect(topicDialog).toHaveCount(0);
     await aPage.getByLabel('Сообщение', { exact: true }).fill(message);
     await aPage.getByRole('button', { name: 'Отправить сообщение' }).click();
     await expect(aPage.getByText(message, { exact: true })).toBeVisible();
@@ -156,9 +163,11 @@ test('US-006 управление закрытым каналом, темы и �
     await expect(topicButton).toBeVisible();
     await expect(bPage.getByText(personalText, { exact: true })).toBeVisible();
     await expect(draft).toHaveValue('Черновик для личной беседы');
+    const topicHeight = (await topicButton.boundingBox())!.height;
     await topicButton.click();
     await expect(bPage.getByText(message, { exact: true })).toBeVisible();
     await expect(topicButton).toHaveAccessibleDescription('');
+    expect((await topicButton.boundingBox())!.height).toBe(topicHeight);
     await bPage.setViewportSize({ width: 390, height: 844 });
     const back = bPage.getByRole('button', { name: 'Назад к списку чатов', exact: true });
     await back.click();

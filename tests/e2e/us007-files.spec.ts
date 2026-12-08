@@ -95,28 +95,28 @@ test('US-007 файл в личном чате и группе, проверка
     await page.getByRole('dialog').getByRole('button', { name: 'Создать', exact: true }).click();
     const attachmentButton = page.getByRole('button', { name: 'Добавить файлы', exact: true });
     await expect(attachmentButton).toHaveAccessibleDescription(/До 5 файлов, всего до 100 МиБ/);
-    await expect(page.locator('#chat-file-limits')).toHaveClass('sr-only');
     const picker = page.getByLabel('Файлы', { exact: true });
     await picker.setInputFiles(files);
-    await picker.evaluate((input, limit) => {
+    const attachmentDialog = page.getByRole('dialog', { name: /Выбрано файлов/ });
+    await expect(attachmentDialog).toBeVisible();
+    await attachmentDialog.getByLabel('Дополнительные файлы').evaluate((input, limit) => {
       const selection = new DataTransfer();
       selection.items.add(new File([new Uint8Array(limit + 1)], 'Лишний файл.txt', { type: 'text/plain' }));
       input.files = selection.files;
       input.dispatchEvent(new Event('change', { bubbles: true }));
     }, 100 * 1024 * 1024);
     const selected = page.getByRole('list', { name: 'Выбранные файлы' });
-    await expect(page.locator('#chat-file-limits')).not.toHaveClass('sr-only');
+    await expect(page.getByText(/До 5 файлов, всего до 100 МиБ/)).toHaveCount(0);
     await expect(selected.getByRole('listitem')).toHaveCount(4);
-    await expect(selected.getByText('Превышен лимит', { exact: false })).toBeVisible();
     const oversize = page.getByText('Вложения вместе превышают 100 МиБ.', { exact: true });
     await expect(oversize).toBeVisible();
     const remove = selected.getByRole('button', { name: 'Удалить Лишний файл.txt', exact: true });
     await remove.click();
     await expect(selected.getByRole('listitem')).toHaveCount(3);
     await expect(oversize).toHaveCount(0);
-    await page.getByLabel('Сообщение', { exact: true }).fill('Синтетическая подпись US-007 ' + key);
+    await attachmentDialog.getByLabel('Подпись', { exact: true }).fill('Синтетическая подпись US-007 ' + key);
     const groupPost = page.waitForResponse(item => item.url().endsWith(endpoint) && item.request().method() === 'POST');
-    await page.getByRole('button', { name: 'Отправить сообщение' }).click();
+    await attachmentDialog.getByRole('button', { name: 'Отправить файлы' }).click();
     const grouped = await groupPost;
     expect(grouped.status()).toBe(201);
     const groupMessage = (await grouped.json()).id;

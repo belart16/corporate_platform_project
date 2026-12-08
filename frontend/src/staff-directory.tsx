@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import { ContactScope } from './contact-scope';
 import { Permissions } from './permissions';
-import { Avatar, Feedback } from './ui';
+import { Avatar, CloseButton, Feedback, SearchField } from './ui';
 
 export type DirectoryPerson = {
   id: string;
@@ -48,15 +48,16 @@ export function StaffDirectory({ people, userId, canManagePermissions, openChat,
     directoryHeading.current?.focus();
   }, [canManagePermissions, showDelegated]);
 
-  return <section className="staff" aria-labelledby="directory-title">
-    <h2 id="directory-title" tabIndex={-1} ref={directoryHeading}>Сотрудники</h2>
+  return <section className="staff staff-directory" aria-labelledby="directory-title">
+    <h2 id="directory-title" className="sr-only" tabIndex={-1} ref={directoryHeading}>Сотрудники</h2>
     {canManagePermissions && director === false && <div className="staff-actions">
       <button type="button" className="secondary" aria-pressed={delegated}
         onClick={() => setShowDelegated(!delegated)}>Делегированные права</button>
     </div>}
+    {!delegated && <div className="directory-toolbar"><SearchField label="Поиск сотрудников" value={query}
+      onChange={event => setQuery(event.target.value)} /></div>}
     {delegated ? <Permissions request={request} fail={fail} /> : <div className={selected ? 'staff-layout staff-selected' : 'staff-layout'}>
       <div className="staff-list">
-        <label>Поиск сотрудников<input type="search" value={query} onChange={event => setQuery(event.target.value)} /></label>
         {!people ? <Feedback>Загрузка сотрудников…</Feedback> : visible.length === 0 ?
           <Feedback tone="empty">{meetsSearch ? 'Сотрудники не найдены.' : 'Нет доступных сотрудников.'}</Feedback> :
           <ul className="directory-list" aria-label="Справочник сотрудников">
@@ -74,10 +75,9 @@ export function StaffDirectory({ people, userId, canManagePermissions, openChat,
           </ul>}
       </div>
       {selected && <section className="panel staff-card" aria-label="Карточка сотрудника">
-        <button type="button" className="secondary" onClick={() => { setSelectedId(undefined); setShowPermissions(false); }}>
-          Назад к списку
-        </button>
-        <h3 ref={cardHeading} tabIndex={-1}>{selected.display_name}</h3>
+        <header className="staff-card-header"><h3 ref={cardHeading} tabIndex={-1}>{selected.display_name}</h3>
+          <CloseButton label="Закрыть карточку сотрудника" onClick={() => { setSelectedId(undefined); setShowPermissions(false); }} />
+        </header>
         <dl className="staff-facts">
           <div><dt>Почта</dt><dd>{selected.email}</dd></div>
           <div><dt>Подразделение</dt><dd>{selected.department_name ?? 'Не назначено'}</dd></div>
@@ -89,10 +89,10 @@ export function StaffDirectory({ people, userId, canManagePermissions, openChat,
           {canManagePermissions && director && !selected.director && <button type="button" className="secondary"
             aria-expanded={showPermissions} onClick={() => setShowPermissions(value => !value)}>Права доступа</button>}
         </div>
-        {canManagePermissions && director && showPermissions && <Permissions key={selected.id} personId={selected.id}
-          request={request} fail={fail} />}
-        {canManagePermissions && director && !selected.director && <ContactScope key={selected.id} personId={selected.id}
-          request={request} fail={fail} />}
+        {canManagePermissions && director && showPermissions && <div key={selected.id}>
+          <Permissions personId={selected.id} request={request} fail={fail} />
+          <ContactScope personId={selected.id} request={request} fail={fail} />
+        </div>}
       </section>}
     </div>}
   </section>;

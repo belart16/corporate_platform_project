@@ -160,13 +160,14 @@ test('US-003 / US-004 директор делегирует выдачу и от
     await directorPage.getByRole('navigation', { name: 'Разделы' }).getByRole('button', { name: 'Сотрудники' }).click();
     await directorPage.getByRole('list', { name: 'Справочник сотрудников' })
       .getByRole('button').filter({ hasText: email(delegateId) }).click();
+    const rights = directorPage.getByRole('button', { name: 'Права доступа', exact: true });
+    await rights.click();
     const contactScope = directorPage.getByText('Видимость справочника', { exact: true });
     await contactScope.click();
     const additionalDepartment = directorPage.getByRole('checkbox', { name: 'T-012 ' + otherDepartmentId });
     await expect(additionalDepartment).toBeVisible();
     expect((await additionalDepartment.boundingBox())!.width).toBeLessThan(40);
     await contactScope.click();
-    await directorPage.getByRole('button', { name: 'Права доступа', exact: true }).click();
     await directorPage.getByRole('button', { name: 'Делегировать выдачу прав' }).click();
     await directorPage.getByLabel('Подразделение получателей').selectOption(departmentId);
     await directorPage.getByLabel('Общий ящик').selectOption(groupId);

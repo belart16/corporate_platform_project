@@ -8,7 +8,7 @@ import { Avatar, BrandMark, Dialog, Feedback, Icon } from './ui';
 import './style.css';
 
 type Person = { id: string; display_name: string };
-type Profile = Person & { email: string; session_expires_at: string; can_manage_staff: boolean; can_manage_permissions: boolean };
+type Profile = Person & { email: string; session_expires_at: string; can_manage_staff: boolean; can_manage_permissions: boolean; can_create_tasks?: boolean };
 type Notice = { task_id: string };
 const modules = ['Чаты', 'Входящая почта', 'Поручения', 'Сотрудники'] as const;
 const moduleIcons = { 'Чаты': 'chat', 'Входящая почта': 'mail', 'Поручения': 'tasks',
@@ -204,6 +204,7 @@ function Workspace({ user, endSession }: { user: Profile; endSession: (message?:
 
   function open(section: Section, id?: string) {
     setMenuOpen(false);
+    if (!expanded && !isMobile && sidebar.current?.matches(':hover, :focus-within')) setPreviewDismissed(true);
     setError('');
     setSection(section);
     setDirectRecipient(undefined);
@@ -310,7 +311,7 @@ function Workspace({ user, endSession }: { user: Profile; endSession: (message?:
     {activeSection === 'Входящая почта' && <Inbox id={articleId} people={recipients}
       openArticle={id => open('Входящая почта', id)} openTask={id => open('Поручения', id)} fail={fail} request={request} />}
     {activeSection === 'Поручения' && <Tasks id={taskId} user={user} openTask={id => open('Поручения', id)}
-      notices={notices} fail={fail} request={request} people={people} />}
+      notices={notices} fail={fail} request={request} people={people} canCreate={profile.can_create_tasks === true} />}
     </main>
   </div>;
 }

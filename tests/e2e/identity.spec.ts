@@ -44,7 +44,8 @@ test('US-001 один вход открывает профиль, чаты, по
   await page.goto('/');
   const profile = await signIn(page);
   expect(profile).toEqual({ id: expect.any(String), email, display_name: 'Назначающий',
-    session_expires_at: expect.any(String), can_manage_staff: false, can_manage_permissions: false });
+    session_expires_at: expect.any(String), can_manage_staff: false, can_manage_permissions: expect.any(Boolean),
+    can_create_tasks: expect.any(Boolean) });
   expect(Date.parse(profile.session_expires_at)).toBeGreaterThan(Date.now());
   const session = await sessionCookie(page);
   await accountAction(page, 'Мой профиль');

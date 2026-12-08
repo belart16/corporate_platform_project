@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { RoomAvatar, type Channel, type Contact } from './chat-list';
 import type { Request } from './chat-history';
-import { Dialog, Feedback, Icon } from './ui';
+import { Dialog, Feedback, Icon, SearchField } from './ui';
 
 export type RoomPerson = Contact & { chat_ready: boolean; director: boolean };
 type ManagedRoom = Channel & { created_by: string; department_id: string | null };
@@ -60,12 +60,13 @@ function HistorySetting({value, change}: {value: boolean; change: (value: boolea
 }
 
 export function CreateRoom({people, management, request, close, created}: {people: RoomPerson[]; management?: RoomManagement;
-  request: Request; close: () => void; created: (id: number, kind: Kind, name: string, avatar: string | null) => void}) {
+  request: Request; close: () => void; created: (id: number, kind: Kind, name: string, avatar: string | null, firstTopic?: string) => void}) {
   const [kind, setKind] = useState<Kind>();
   const [selecting, setSelecting] = useState(false);
   const [name, setName] = useState('');
   const [avatar, setAvatar] = useState<string | null>(null);
   const [departmentId, setDepartment] = useState('');
+  const [firstTopic, setFirstTopic] = useState('');
   const [historyForNewMembers, setHistory] = useState(false);
   const [members, setMembers] = useState<string[]>([]);
   const [query, setQuery] = useState('');
@@ -80,13 +81,13 @@ export function CreateRoom({people, management, request, close, created}: {peopl
     try {
       const data = {name: name.trim(), avatar, historyForNewMembers, memberIds: members};
       const result = await request<{id: number}>(kind === 'group' ? '/channel-management/groups' : '/channel-management',
-        'POST', kind === 'group' ? data : {...data, departmentId});
-      created(result.id, kind, data.name, avatar);
+        'POST', kind === 'group' ? data : {...data, departmentId, firstTopic: firstTopic.trim()});
+      created(result.id, kind, data.name, avatar, kind === 'channel' ? firstTopic.trim() : undefined);
     } catch (reason) { setError(reason instanceof Error ? reason.message : 'Не удалось создать чат.'); }
     finally { setBusy(false); }
   }
   return <Dialog title={!kind ? 'Новый чат' : selecting ? 'Добавить участников' : kind === 'group' ? 'Новая группа' : 'Новый канал'}
-    close={() => { if (!busy) close(); }}>
+    className={selecting ? 'room-participant-dialog' : undefined} close={() => { if (!busy) close(); }}>
     {error && <Feedback tone="error">{error}</Feedback>}
     {!kind ? <div className="room-choices">
       <button className="secondary" type="button" onClick={() => setKind('group')}><Icon name="people" />Создать группу</button>
@@ -100,9 +101,11 @@ export function CreateRoom({people, management, request, close, created}: {peopl
           <option value="">Выберите подразделение</option>
           {management?.departments.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}
         </select></label>}
+        {kind === 'channel' && <label>Название первой темы<input value={firstTopic} required maxLength={60}
+          onChange={event => setFirstTopic(event.target.value)} /></label>}
         <HistorySetting value={historyForNewMembers} change={setHistory} />
       </> : <>
-        <input type="search" aria-label="Найти участника" placeholder="Поиск по сотрудникам" value={query} onChange={event => setQuery(event.target.value)} />
+        <SearchField label="Поиск сотрудников" value={query} onChange={event => setQuery(event.target.value)} />
         <ul className="room-people pane-scroll">{people.filter(person => person.chat_ready && (management?.director || !person.director) &&
           person.display_name.toLowerCase().includes(query.trim().toLowerCase())).map(person => <li key={person.id}>
           <label className="check"><input type="checkbox" checked={members.includes(person.id)} disabled={busy}
@@ -111,8 +114,30 @@ export function CreateRoom({people, management, request, close, created}: {peopl
         </li>)}</ul>
       </>}
       <div className="actions"><button className="secondary" type="button" disabled={busy} onClick={() => selecting ? setSelecting(false) : close()}>
-        {selecting ? 'Назад' : 'Отмена'}</button><button disabled={busy}>{selecting ? 'Создать' : 'Далее'}</button></div>
+        {selecting ? 'Назад' : 'Отмена'}</button><button disabled={busy || (kind === 'channel' && !firstTopic.trim())}>{selecting ? 'Создать' : 'Далее'}</button></div>
     </form>}
+  </Dialog>;
+}
+
+export function CreateTopic({ id, request, close, created }: { id: number; request: Request; close: () => void; created: (name: string) => void }) {
+  const [name, setName] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  return <Dialog title="Новая тема" close={() => { if (!busy) close(); }}>
+    <form className="room-form" onSubmit={async event => {
+      event.preventDefault();
+      if (busy || !name.trim()) return;
+      setBusy(true);
+      setError('');
+      try { created((await request<{ name: string }>(`/channels/${id}/topics`, 'POST', { name: name.trim() })).name); }
+      catch (reason) { setError(reason instanceof Error ? reason.message : 'Не удалось создать тему.'); }
+      finally { setBusy(false); }
+    }}>
+      <label>Название темы<input autoFocus required maxLength={60} value={name} onChange={event => setName(event.target.value)} /></label>
+      {error && <Feedback tone="error">{error}</Feedback>}
+      <div className="actions"><button className="secondary" type="button" disabled={busy} onClick={close}>Отмена</button>
+        <button disabled={busy || !name.trim()}>Создать тему</button></div>
+    </form>
   </Dialog>;
 }
 

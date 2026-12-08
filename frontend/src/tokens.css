@@ -43,6 +43,7 @@
   --radius-panel: 1.375rem;
   --radius-control: .75rem;
   --control-height: 2.75rem;
+  --workspace-split: minmax(16rem, 3fr) minmax(0, 7fr);
   --topbar-height: 3.375rem;
   --nav-width: 13.75rem;
   --nav-compact-width: 4rem;

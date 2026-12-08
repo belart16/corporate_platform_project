@@ -7,10 +7,11 @@ import { parseEnv } from 'node:util';
 
 const local = () => parseEnv(readFileSync('.env.integration', 'utf8'));
 
-async function login(browser: Browser, letter: 'A' | 'B' | 'C', origin: string) {
+async function login(browser: Browser, letter: 'A' | 'B' | 'C' | 'DIRECTOR', origin: string) {
   const context = await browser.newContext({ baseURL: origin, extraHTTPHeaders: { Origin: origin } });
   const credentials = {
-    data: { email: `person-${letter.toLowerCase()}@example.test`, password: local()[`E00_PERSON_${letter}_PASSWORD`] }
+    data: { email: letter === 'DIRECTOR' ? 'director@example.test' : `person-${letter.toLowerCase()}@example.test`,
+      password: local()[`E00_PERSON_${letter}_PASSWORD`] }
   };
   let response = await context.request.post('/api/v1/auth/login', credentials);
   if (response.status() === 429) {
@@ -49,7 +50,7 @@ test('EN-002 вход через форму по обоим локальным �
 });
 
 test('EN-004 письмо → поручение → уведомление → результат, третьему доступ запрещён', async ({ browser, baseURL }) => {
-  const a = await login(browser, 'A', baseURL!);
+  const a = await login(browser, 'DIRECTOR', baseURL!);
   const b = await login(browser, 'B', baseURL!);
   const c = await login(browser, 'C', baseURL!);
   const list = async (): Promise<{ id: string; mailbox: string; subject: string }[]> =>
@@ -386,6 +387,7 @@ test('EN-002 / US-004 / US-005 чат использует отдельные л
 test('EN-003 подтверждение и ключ идемпотентности ответа', async ({ browser, baseURL }) => {
   const a = await login(browser, 'A', baseURL!);
   const b = await login(browser, 'B', baseURL!);
+  const director = await login(browser, 'DIRECTOR', baseURL!);
   const mail = await (await a.api.get('/api/v1/mail/articles')).json();
   const expected = [];
   for (const address of ['info@example.test', 'marketing@example.test']) {
@@ -405,6 +407,13 @@ test('EN-003 подтверждение и ключ идемпотентност
     expect(await (await a.api.post('/api/v1/mail/replies', options)).json()).toEqual(reply);
     expect((await a.api.post('/api/v1/mail/replies', { ...options, data: { ...options.data, body: body + ' другой' } })).status()).toBe(409);
     expected.push({ from: address, body });
+    expect(await (await director.api.get('/api/v1/mail/articles/' + source.id)).json()).toMatchObject({ canReply: true });
+    const directorBody = 'E00 ответ директора ' + randomUUID();
+    const directorOptions = { headers: { 'Idempotency-Key': randomUUID() }, data: { sourceId: source.id, body: directorBody, confirmed: true } };
+    const directorAnswer = await director.api.post('/api/v1/mail/replies', directorOptions);
+    expect(directorAnswer.status()).toBe(201);
+    expect(await directorAnswer.json()).toMatchObject({ status: 'accepted' });
+    expected.push({ from: address, body: directorBody });
   }
   mkdirSync('test-results', { recursive: true });
   writeFileSync('test-results/expected-replies.json', JSON.stringify(expected));

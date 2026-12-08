@@ -8,13 +8,14 @@ test('EN-008 «Фьорд»: рабочее письмо, мобильный в�
   test.skip(site.protocol !== 'http:' || !['localhost', '127.0.0.1'].includes(site.hostname),
     'Проверка работает с синтетическим локальным контуром.');
   const env = parseEnv(readFileSync('.env.integration', 'utf8'));
-  const contexts = await Promise.all(['A', 'B'].map(() =>
+  const accounts = [['director', 'DIRECTOR'], ['person-b', 'B']];
+  const contexts = await Promise.all(accounts.map(() =>
     browser.newContext({ baseURL: site.origin, extraHTTPHeaders: { Origin: site.origin }, viewport: { width: 1440, height: 900 } })));
   const [a, b] = contexts;
   try {
-    for (const [index, letter] of ['A', 'B'].entries()) {
+    for (const [index, [email, key]] of accounts.entries()) {
       expect((await contexts[index].request.post('/api/v1/auth/login', {
-        data: { email: `person-${letter.toLowerCase()}@example.test`, password: env[`E00_PERSON_${letter}_PASSWORD`] }
+        data: { email: `${email}@example.test`, password: env[`E00_PERSON_${key}_PASSWORD`] }
       })).status()).toBe(201);
     }
 
@@ -33,10 +34,10 @@ test('EN-008 «Фьорд»: рабочее письмо, мобильный в�
     const mailList = page.getByRole('region', { name: 'Список писем' });
     const selected = mailList.getByRole('button', { name: new RegExp(source.subject) });
     await expect(selected).toHaveAttribute('aria-current', 'true');
-    await expect(page.getByRole('button', { name: 'Назад', exact: true })).toBeHidden();
+    await expect(page.getByRole('button', { name: 'Закрыть письмо', exact: true })).toBeVisible();
     const reader = page.getByRole('region', { name: 'Содержимое письма' });
     await expect(reader.getByRole('heading', { name: source.subject })).toBeVisible();
-    await expect(reader.getByText('Зарегистрировано', { exact: true })).toBeVisible();
+    await expect(reader.getByText('Дата', { exact: true })).toBeVisible();
     await reader.focus();
     await page.keyboard.press('End');
     await expect.poll(() => reader.evaluate(node => node.scrollTop)).toBeGreaterThan(0);
@@ -56,7 +57,7 @@ test('EN-008 «Фьорд»: рабочее письмо, мобильный в�
     await page.setViewportSize({ width: 390, height: 844 });
     await expect(mailList).toBeHidden();
     expect((await reader.boundingBox())!.width).toBeGreaterThan(300);
-    await page.getByRole('button', { name: 'Назад', exact: true }).click();
+    await page.getByRole('button', { name: 'Закрыть письмо', exact: true }).click();
     await expect(mailList).toBeVisible();
     await expect(selected).toBeFocused();
     expect(new URL(page.url()).searchParams.has('article')).toBe(false);
@@ -76,6 +77,9 @@ test('EN-008 «Фьорд»: рабочее письмо, мобильный в�
     await taskForm.getByLabel('Срок').fill(new Date(first - 86_400_000).toISOString().slice(0, 16));
     await taskForm.getByLabel('reference.txt').check();
     expect(await taskForm.getByLabel('unshared.txt').isChecked()).toBe(false);
+    await taskForm.getByLabel('Файлы поручения', { exact: true }).setInputFiles({
+      name: 'Сверка.csv', mimeType: 'text/csv', buffer: Buffer.from('строка,дата')
+    });
     await taskForm.getByRole('button', { name: 'Назначить поручение' }).click();
     await expect(page.getByRole('heading', { name: title })).toBeVisible();
     const task = new URL(page.url()).searchParams.get('task');
@@ -98,10 +102,13 @@ test('EN-008 «Фьорд»: рабочее письмо, мобильный в�
     await expect(listedTask).toBeVisible();
     await expect(executor.getByRole('button', { name: 'Назад', exact: true })).toBeHidden();
     const detail = executor.getByRole('article', { name: 'Поручение', exact: true });
-    await expect(detail.getByText('Назначающий', { exact: true })).toBeVisible();
+    await expect(detail.getByText('Директор', { exact: true })).toBeVisible();
     await expect(detail.getByText('Исполнитель', { exact: true })).toBeVisible();
+    const instructionFile = detail.getByRole('link', { name: 'Сверка.csv', exact: true });
+    await expect(instructionFile).toBeVisible();
+    expect(await (await b.request.get((await instructionFile.getAttribute('href'))!)).text()).toBe('строка,дата');
     const details = await b.request.get('/api/v1/tasks/' + task);
-    expect(await details.json()).toMatchObject({ creator_name: 'Назначающий', assignee_name: 'Исполнитель' });
+    expect(await details.json()).toMatchObject({ creator_name: 'Директор', assignee_name: 'Исполнитель' });
     await executor.getByRole('button', { name: 'Открыть материалы письма' }).click();
     await expect(executor.getByRole('link', { name: 'reference.txt' })).toBeVisible();
     await expect(executor.getByRole('link', { name: 'unshared.txt' })).toHaveCount(0);
@@ -112,7 +119,7 @@ test('EN-008 «Фьорд»: рабочее письмо, мобильный в�
     await listedTask.click();
     await expect(taskList).toBeHidden();
     await expect(taskHeading).toBeFocused();
-    await executor.getByRole('button', { name: 'Назад', exact: true }).click();
+    await executor.getByRole('button', { name: 'Закрыть поручение', exact: true }).click();
     await expect(listedTask).toBeFocused();
     await expect(taskSearch).toHaveValue(title);
     expect(new URL(executor.url()).searchParams.has('task')).toBe(false);

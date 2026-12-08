@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, type ReactNode } from 'react';
+import { useLayoutEffect, useRef, type ComponentProps, type ReactNode } from 'react';
 
 const icons = {
   menu: 'M4 6h16M4 12h16M4 18h16',
@@ -13,6 +13,7 @@ const icons = {
   exit: 'M10 4H4v16h6m-1-8h11m-4-4 4 4-4 4',
   close: 'm6 6 12 12M18 6 6 18',
   clip: 'M8 13.5 15 6.5a2.1 2.1 0 0 1 3 3l-8 8a3.5 3.5 0 0 1-5-5l8-8',
+  file: 'M6 3h8l4 4v14H6zM14 3v5h4M9 12h6m-6 4h6',
   back: 'm11 5-7 7 7 7m-7-7h16',
   chevron: 'm9 6 6 6-6 6',
   plus: 'M12 5v14M5 12h14',
@@ -26,6 +27,20 @@ const icons = {
 export function Icon({ name }: { name: keyof typeof icons }) {
   return <svg className="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"
     strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={icons[name]} /></svg>;
+}
+
+export function SearchField({ label, submit, ...input }: Omit<ComponentProps<'input'>, 'type' | 'aria-label'> & {
+  label: string; submit?: { disabled: boolean };
+}) {
+  return <div className="fjord-search">
+    <input {...input} type="search" aria-label={label} placeholder={input.placeholder ?? label} />
+    {submit ? <button className="secondary icon-button search-submit" type="submit" disabled={submit.disabled}
+      aria-label="Найти"><Icon name="search" /></button> : <Icon name="search" />}
+  </div>;
+}
+
+export function CloseButton({ label, onClick }: { label: string; onClick: () => void }) {
+  return <button className="secondary icon-button" type="button" aria-label={label} title={label} onClick={onClick}><Icon name="close" /></button>;
 }
 
 export function BrandMark() {
@@ -48,8 +63,8 @@ export function Feedback({ children, tone = 'info' }: { children: ReactNode; ton
   return <p className={`feedback feedback--${tone}`} role={tone === 'error' ? 'alert' : 'status'}>{children}</p>;
 }
 
-export function Dialog({ id, title, children, close, drawer = false }: {
-  id?: string; title: string; children: ReactNode; close: () => void; drawer?: boolean;
+export function Dialog({ id, title, children, close, drawer = false, className = '' }: {
+  id?: string; title: string; children: ReactNode; close: () => void; drawer?: boolean; className?: string;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   useLayoutEffect(() => {
@@ -58,7 +73,7 @@ export function Dialog({ id, title, children, close, drawer = false }: {
     return () => { if (dialog?.open) dialog.close(); };
   }, []);
 
-  return <dialog id={id} ref={ref} className={drawer ? 'dialog drawer' : 'dialog'} aria-label={title} onCancel={event => {
+  return <dialog id={id} ref={ref} className={`dialog${drawer ? ' drawer' : ''}${className ? ' ' + className : ''}`} aria-label={title} onCancel={event => {
     event.preventDefault();
     close();
   }} onClick={drawer ? event => {
@@ -68,7 +83,7 @@ export function Dialog({ id, title, children, close, drawer = false }: {
       event.clientY > bounds.bottom) close();
   } : undefined}>
     <header className="dialog-header"><h2>{title}</h2>
-      <button className="secondary icon-button" type="button" aria-label="Закрыть" onClick={close}><Icon name="close" /></button>
+      <CloseButton label="Закрыть" onClick={close} />
     </header>
     {children}
   </dialog>;

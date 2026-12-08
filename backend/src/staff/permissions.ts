@@ -6,7 +6,7 @@ import { db, transaction } from '../db.js';
 import { fields, numberId, uuid } from '../http.js';
 import { mailboxReference, readSource } from '../mail/store.js';
 
-const operations = ['mail_read', 'mail_reply', 'mail_assign', 'department_tasks', 'mail_material', 'department_channels'] as const;
+const operations = ['mail_read', 'mail_reply', 'mail_assign', 'department_tasks', 'mail_material', 'department_channels', 'task_create'] as const;
 type Operation = typeof operations[number];
 type Scope = { operation: Operation; group_id: string | null; department_id: string | null };
 type Manager = { id: string; director: boolean; scopes: Scope[] };
@@ -86,7 +86,7 @@ export class PermissionsController {
     const operation = parseOperation(data.operation);
     if (operation === 'department_channels') throw new BadRequestException('Управление каналами назначается делегированием');
     const department = operation === 'department_tasks' ? uuid(data.departmentId) : null;
-    const group = department === null ? String(numberId(data.groupId)) : null;
+    const group = department === null && operation !== 'task_create' ? String(numberId(data.groupId)) : null;
     const source = operation === 'mail_material' ? uuid(data.sourceId) : null;
     if ((!department && data.departmentId !== undefined) || (!group && data.groupId !== undefined) ||
       (!source && (data.sourceId !== undefined || data.attachmentIds !== undefined))) throw new BadRequestException();
@@ -148,6 +148,7 @@ export class PermissionsController {
     const userId = uuid(data.userId);
     const department = uuid(data.departmentId);
     const operation = parseOperation(data.operation);
+    if (operation === 'task_create') throw new BadRequestException('Создание поручений назначается отдельным правом');
     const group = operation === 'department_tasks' || operation === 'department_channels' ? null : String(numberId(data.groupId));
     if (!group && data.groupId !== undefined) throw new BadRequestException();
     return transaction(async client => {

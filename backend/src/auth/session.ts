@@ -54,11 +54,18 @@ export async function requireTechnician(request: IncomingMessage): Promise<void>
   if (!(await currentUser(request)).technician) throw new ForbiddenException();
 }
 
+export async function canCreateStandaloneTask(user: Pick<User, 'id' | 'technician' | 'permission_director'>, sql: typeof db | PoolClient = db) {
+  return !user.technician && (user.permission_director || Boolean((await sql.query(
+    "SELECT 1 FROM business_grant WHERE user_id = $1 AND operation = 'task_create' AND revoked_at IS NULL LIMIT 1", [user.id]
+  )).rowCount));
+}
+
 export async function profile({ id, email, display_name, session_expires_at, technician, permission_director }: SessionUser) {
   const canManage = !technician && (permission_director || Boolean((await db.query(
     'SELECT 1 FROM permission_delegation WHERE user_id = $1 AND revoked_at IS NULL LIMIT 1', [id]
   )).rowCount));
-  return { id, email, display_name, session_expires_at, can_manage_staff: technician, can_manage_permissions: canManage };
+  return { id, email, display_name, session_expires_at, can_manage_staff: technician, can_manage_permissions: canManage,
+    can_create_tasks: await canCreateStandaloneTask({ id, technician, permission_director }) };
 }
 
 function setCookie(response: ServerResponse, value: string, age: number) {

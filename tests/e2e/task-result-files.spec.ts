@@ -8,13 +8,14 @@ test('US-019: результат с файлом сохраняется цели
   test.skip(site.protocol !== 'http:' || !['localhost', '127.0.0.1'].includes(site.hostname),
     'Проверка работает с синтетическим локальным контуром.');
   const env = parseEnv(readFileSync('.env.integration', 'utf8'));
-  const contexts = await Promise.all(['A', 'B', 'C'].map(() => browser.newContext({ baseURL: site.origin,
+  const accounts = [['director', 'DIRECTOR'], ['person-b', 'B'], ['person-c', 'C']];
+  const contexts = await Promise.all(accounts.map(() => browser.newContext({ baseURL: site.origin,
     extraHTTPHeaders: { Origin: site.origin }, viewport: { width: 1440, height: 900 } })));
   const [creator, executor, outsider] = contexts;
   try {
-    for (const [index, letter] of ['A', 'B', 'C'].entries()) {
+    for (const [index, [email, key]] of accounts.entries()) {
       expect((await contexts[index].request.post('/api/v1/auth/login', { data: {
-        email: `person-${letter.toLowerCase()}@example.test`, password: env[`E00_PERSON_${letter}_PASSWORD`]
+        email: `${email}@example.test`, password: env[`E00_PERSON_${key}_PASSWORD`]
       } })).status()).toBe(201);
     }
     const user = await (await executor.request.get('/api/v1/me')).json();

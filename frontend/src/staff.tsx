@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { ContactScope } from './contact-scope';
-import { Avatar, Badge, Feedback } from './ui';
+import { Avatar, Badge, CloseButton, Feedback } from './ui';
 
 type Department = { id: string; name: string };
 const roles = { employee: 'Сотрудник', head: 'Руководитель подразделения' };
@@ -30,6 +30,7 @@ export function Staff({ view, request, fail, clearError }: {
   const [message, setMessage] = useState('');
   const revision = useRef(0);
   const cardHeading = useRef<HTMLHeadingElement>(null);
+  const listTrigger = useRef<HTMLButtonElement>(null);
 
   const load = useCallback(async () => {
     const version = ++revision.current;
@@ -75,6 +76,7 @@ export function Staff({ view, request, fail, clearError }: {
   const employeeCardOpen = selected === 'new' || Boolean(selectedEmployee);
   useEffect(() => {
     if (employeeCardOpen || editingDepartment) cardHeading.current?.focus();
+    else listTrigger.current?.focus({ preventScroll: true });
   }, [selected, employeeCardOpen, editingDepartment]);
   const departmentName = (id: string | null) => departments.find(department => department.id === id)?.name ?? 'Не назначено';
 
@@ -96,26 +98,28 @@ export function Staff({ view, request, fail, clearError }: {
       () => setEditingDepartment(null));
   }
 
-  return <section aria-labelledby="staff-title" className="staff">
+  return <section aria-labelledby="staff-title" className="staff staff-settings">
     <h3 id="staff-title" className="sr-only">{view === 'people' ? 'Учётные записи' : 'Подразделения'}</h3>
     {(message || !loaded) && <Feedback>{message || 'Загрузка справочников…'}</Feedback>}
 
+    {view === 'people' && loaded && <div className="staff-actions directory-toolbar">
+      <div className="staff-filter"><label htmlFor="staff-filter">Фильтр по подразделению</label>
+        <select id="staff-filter" value={filter} onChange={event => setFilter(event.target.value)}>
+          <option value="">Все подразделения</option>
+          {departments.map(unit => <option key={unit.id} value={unit.id}>{unit.name}</option>)}
+        </select>
+      </div>
+      <button type="button" disabled={!departments.length || busy} onClick={event => {
+        listTrigger.current = event.currentTarget; setSelected('new');
+      }}>Добавить сотрудника</button>
+    </div>}
     {view === 'people' && loaded && <div className={selected ? 'staff-layout staff-selected' : 'staff-layout'}>
       <div className="staff-list">
-        <div className="staff-actions">
-          <div className="staff-filter"><label htmlFor="staff-filter">Фильтр по подразделению</label>
-            <select id="staff-filter" value={filter} onChange={event => setFilter(event.target.value)}>
-            <option value="">Все подразделения</option>
-            {departments.map(unit => <option key={unit.id} value={unit.id}>{unit.name}</option>)}
-            </select>
-          </div>
-          <button type="button" disabled={!departments.length || busy} onClick={() => setSelected('new')}>Добавить сотрудника</button>
-        </div>
         {!departments.length && <p>Добавьте подразделение перед созданием сотрудника.</p>}
         <ul className="directory-list" aria-label="Сотрудники">
           {employees.filter(employee => !filter || employee.department_id === filter).map(employee =>
             <li key={employee.id}><button type="button" className="entry" aria-pressed={employee.id === selected}
-              onClick={() => { setSelected(employee.id); setMessage(''); }}>
+              onClick={event => { listTrigger.current = event.currentTarget; setSelected(employee.id); setMessage(''); }}>
               <Avatar name={employee.display_name} />
               <span><strong>{employee.display_name}</strong><span className="meta">{employee.email}</span></span>
               <span className="directory-org"><span>{departmentName(employee.department_id)}</span>
@@ -126,10 +130,10 @@ export function Staff({ view, request, fail, clearError }: {
       </div>
 
       {employeeCardOpen && <section className="panel staff-card" aria-label="Карточка сотрудника">
-        <button type="button" className="secondary" onClick={() => setSelected(null)}>Назад к списку</button>
-        <h3 id="staff-card-title" ref={cardHeading} tabIndex={-1}>
-          {selected === 'new' ? 'Новый сотрудник' : selectedEmployee?.display_name}
-        </h3>
+        <header className="staff-card-header">
+          <h3 id="staff-card-title" ref={cardHeading} tabIndex={-1}>{selected === 'new' ? 'Новый сотрудник' : selectedEmployee?.display_name}</h3>
+          <CloseButton label="Закрыть карточку сотрудника" onClick={() => setSelected(null)} />
+        </header>
         {selectedEmployee && <dl className="staff-facts">
           {!selectedEmployee.active && <>
             <div><dt>Имя и фамилия</dt><dd>{selectedEmployee.display_name}</dd></div>
@@ -179,19 +183,28 @@ export function Staff({ view, request, fail, clearError }: {
       </section>}
     </div>}
 
+    {view === 'departments' && loaded && <div className="directory-toolbar">
+      <button type="button" disabled={busy} onClick={event => {
+        listTrigger.current = event.currentTarget; setEditingDepartment('new');
+      }}>Добавить подразделение</button>
+    </div>}
     {view === 'departments' && loaded && <div className={editingDepartment ? 'staff-layout staff-selected' : 'staff-layout'}>
       <div className="staff-list">
-        <button type="button" disabled={busy} onClick={() => setEditingDepartment('new')}>Добавить подразделение</button>
         <div className="table-wrap">
           <table className="data-table" aria-label="Подразделения">
             <thead><tr><th scope="col">Название</th></tr></thead>
             <tbody>{departments.map(unit => <tr key={unit.id}><td><button type="button" className="entry"
-              aria-pressed={unit.id === editingDepartment} onClick={() => setEditingDepartment(unit.id)}>{unit.name}</button></td></tr>)}</tbody>
+              aria-pressed={unit.id === editingDepartment} onClick={event => {
+                listTrigger.current = event.currentTarget; setEditingDepartment(unit.id);
+              }}>{unit.name}</button></td></tr>)}</tbody>
           </table>
         </div>
       </div>
       {editingDepartment && <section className="panel staff-card">
-        <h3 ref={cardHeading} tabIndex={-1}>{selectedDepartment ? 'Переименовать подразделение' : 'Новое подразделение'}</h3>
+        <header className="staff-card-header">
+          <h3 ref={cardHeading} tabIndex={-1}>{selectedDepartment ? 'Переименовать подразделение' : 'Новое подразделение'}</h3>
+          <CloseButton label="Закрыть карточку подразделения" onClick={() => setEditingDepartment(null)} />
+        </header>
         <form key={editingDepartment} onSubmit={saveDepartment}>
           <label>Название подразделения<input name="name" defaultValue={selectedDepartment?.name} maxLength={100} required /></label>
           <div className="staff-actions">

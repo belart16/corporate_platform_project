@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
-import { CreateRoom, RoomDetails, type RoomManagement, type RoomPerson } from './channel-management';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ChangeEvent } from 'react';
+import { CreateRoom, CreateTopic, RoomDetails, type RoomManagement, type RoomPerson } from './channel-management';
 import { dayLabel, merge, messageDate, messageUrl, timeLabel, useMessagePage, type Message, type Request } from './chat-history';
 import { ChannelEntry, DirectEntry, RoomAvatar, chatKey, conversationTitle, isGroup, pinKey, topicKey,
   type Channel, type ChatTarget, type Contact, type DirectChat, type TopicUnread } from './chat-list';
-import { Avatar, Badge, Dialog, Feedback, Icon } from './ui';
+import { Avatar, Badge, Dialog, Feedback, Icon, SearchField } from './ui';
 import './fjord-chat.css';
 
 type PendingMessage = { payload: string; files: File[]; key: string };
@@ -17,15 +17,18 @@ const fileSizeFormat = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 1
 const fileLimits = 'До 5 файлов, всего до 100 МиБ. PDF, DOCX, XLSX, PPTX, TXT и MD.';
 const narrowScreen = '(width < 48rem)';
 
+function fileSize(bytes: number) {
+  if (bytes < 1024) return `${fileSizeFormat.format(bytes)} Б`;
+  if (bytes < mebibyte) return `${fileSizeFormat.format(bytes / 1024)} КиБ`;
+  return `${fileSizeFormat.format(bytes / mebibyte)} МиБ`;
+}
+
 function attachmentIssue(files: File[]) {
   if (files.length > maxAttachments) return 'Приложите не более пяти файлов.';
   if (files.reduce((size, file) => size + file.size, 0) > maxAttachmentBytes) return 'Вложения вместе превышают 100 МиБ.';
 }
 
-function messageRequest(form: HTMLFormElement, target: object, prior: PendingMessage | null, files: File[]) {
-  const content = (form.elements.namedItem('content') as HTMLTextAreaElement).value;
-  const issue = attachmentIssue(files);
-  if (issue) return { notice: issue };
+function messageRequest(content: string, target: object, prior: PendingMessage | null, files: File[]) {
   const data = { ...target, content: content.trim() ? content : '' };
   const payload = JSON.stringify(files.length ? { ...data, filenames: files.map(file => file.name) } : data);
   const pending = prior?.payload === payload && files.length === prior.files.length && files.every((file, i) => file === prior.files[i])
@@ -35,32 +38,6 @@ function messageRequest(form: HTMLFormElement, target: object, prior: PendingMes
   for (const file of files) body.append('file', file, 'upload');
   body.set('payload', payload);
   return { path: '/messages/with-file', body, pending };
-}
-
-function AttachmentField({ disabled, files, change }: { disabled: boolean; files: File[]; change: (files: File[]) => void }) {
-  const input = useRef<HTMLInputElement>(null);
-  const issue = attachmentIssue(files);
-  return <>
-    <button className="secondary icon-button chat-attach" type="button" disabled={disabled} onClick={() => input.current?.click()}
-      aria-label="Добавить файлы" aria-describedby="chat-file-limits" title={fileLimits}><Icon name="clip" /></button>
-    <input ref={input} aria-label="Файлы" type="file" multiple accept=".pdf,.docx,.xlsx,.pptx,.txt,.md" hidden disabled={disabled}
-      onChange={event => {
-        change([...files, ...Array.from(event.currentTarget.files ?? [])]);
-        event.currentTarget.value = '';
-      }} />
-    <small id="chat-file-limits" className={files.length ? undefined : 'sr-only'}>{fileLimits}</small>
-    {files.length > 0 && <ul className="selected-attachments" aria-label="Выбранные файлы">
-      {files.map((file, index) => <li key={`${index}:${file.name}`}>
-        <div><span>{file.name}</span>
-          <small>{file.size >= mebibyte ? `${fileSizeFormat.format(file.size / mebibyte)} МиБ` : `${fileSizeFormat.format(file.size / 1024)} КиБ`}
-            {file.size > maxAttachmentBytes && ', превышен лимит'}</small>
-        </div>
-        <button className="secondary" type="button" disabled={disabled} aria-label={`Удалить ${file.name}`}
-          onClick={() => change(files.filter((_, position) => position !== index))}>Удалить</button>
-      </li>)}
-    </ul>}
-    {issue && <small className="chat-composer-status" role="status">{issue}</small>}
-  </>;
 }
 
 type SearchPosition = { id: number; top: number };
@@ -184,66 +161,116 @@ function ChatMessages({ messages, channels, focus, open, read, page, returnPosit
 function Composer({ target, request, fail, clearError, onSent, setSending, initialDraft, saveDraft }: {
   target: ChatTarget; request: Request;
   fail: (error: unknown) => void; clearError: () => void;
-  onSent: (id: number, topic?: string) => Promise<void>; setSending: (sending: boolean) => void;
+  onSent: (id: number) => Promise<void>; setSending: (sending: boolean) => void;
   initialDraft?: Draft; saveDraft: (draft: Draft) => void;
 }) {
   const [files, setFiles] = useState<File[]>(initialDraft?.files ?? []);
   const [content, setContent] = useState(initialDraft?.content ?? '');
   const [busy, setBusy] = useState(false);
+  const [preview, setPreview] = useState(false);
+  const [uploadError, setUploadError] = useState('');
+  const picker = useRef<HTMLInputElement>(null);
+  const extraPicker = useRef<HTMLInputElement>(null);
   const pending = useRef<PendingMessage>(initialDraft?.pending ?? null);
+  const issue = attachmentIssue(files);
 
   function rememberDraft(content: string, files: File[]) {
     saveDraft({ content, files, pending: pending.current ?? undefined, anchor: target.kind === 'direct' ? target.anchor : undefined });
   }
 
-  async function send(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (busy || (!content.trim() && !files.length)) return;
-    const form = event.currentTarget;
-    const formData = new FormData(form);
-    const topic = target.kind === 'channel' ? target.topic ?? String(formData.get('topic') ?? '').trim() : undefined;
-    if (target.kind === 'channel' && target.create && !topic) return;
+  function updateFiles(items: File[]) {
+    setFiles(items);
+    setUploadError('');
+    rememberDraft(content, items);
+  }
+
+  function updateContent(value: string) {
+    setContent(value);
+    rememberDraft(value, files);
+  }
+
+  function chooseFiles(event: ChangeEvent<HTMLInputElement>) {
+    const selected = Array.from(event.currentTarget.files ?? []);
+    if (selected.length) { updateFiles([...files, ...selected]); setPreview(true); }
+    event.currentTarget.value = '';
+  }
+
+  async function send() {
+    if (busy || issue || (!content.trim() && !files.length)) return;
     const destination = target.kind === 'direct' ? { replyTo: target.anchor } :
-      target.kind === 'channel' ? { channelId: target.id, topic } : { recipientId: target.person.id };
-    const submission = messageRequest(form, destination, pending.current, files);
-    if (submission.notice !== undefined) return;
+      target.kind === 'channel' ? { channelId: target.id, topic: target.topic } : { recipientId: target.person.id };
+    const submission = messageRequest(content, destination, pending.current, files);
     pending.current = submission.pending;
     rememberDraft(content, files);
     setBusy(true);
     setSending(true);
+    setUploadError('');
     clearError();
     try {
       const delivery = await request<{ id: number }>(submission.path, 'POST', submission.body, submission.pending.key);
-      form.reset();
       setFiles([]);
       setContent('');
+      setPreview(false);
       saveDraft({ content: '', files: [] });
       pending.current = null;
-      await onSent(delivery.id, topic);
-    } catch (error) { fail(error); }
+      await onSent(delivery.id);
+    } catch (error) {
+      if (preview && !accessDenied(error) && !(error instanceof Error && 'status' in error && error.status === 401)) {
+        setUploadError(error instanceof Error ? error.message : 'Не удалось отправить вложения.');
+      } else {
+        setPreview(false);
+        fail(error);
+      }
+    }
     finally { setBusy(false); setSending(false); }
   }
 
-  return <form className="fjord-composer" onSubmit={send}>
-    {target.kind === 'channel' && target.create && <label className="chat-composer-status">
-      Название темы<input name="topic" maxLength={60} disabled={busy} required />
-    </label>}
+  return <><form className="fjord-composer" onSubmit={event => {
+    event.preventDefault();
+    if (files.length) setPreview(true); else void send();
+  }}>
+    <input ref={picker} aria-label="Файлы" type="file" multiple accept=".pdf,.docx,.xlsx,.pptx,.txt,.md" hidden disabled={busy}
+      onChange={chooseFiles} />
     <div className="chat-composer-main">
-      <AttachmentField disabled={busy} files={files} change={items => {
-        setFiles(items); rememberDraft(content, items);
-      }} />
+      <button className="secondary icon-button chat-attach" type="button" disabled={busy}
+        onClick={() => { if (files.length) setPreview(true); else picker.current?.click(); }}
+        aria-label="Добавить файлы" aria-description={fileLimits}><Icon name="clip" />{files.length > 0 && <Badge tone="info">{files.length}</Badge>}</button>
       <textarea rows={1} name="content" maxLength={4000} disabled={busy} aria-label="Сообщение" placeholder="Сообщение…"
-        value={content} onChange={event => { setContent(event.target.value); rememberDraft(event.target.value, files); }}
+        value={content} onChange={event => updateContent(event.target.value)}
         onKeyDown={event => {
           if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229 ||
               matchMedia(`${narrowScreen}, (pointer: coarse)`).matches) return;
           event.preventDefault();
           event.currentTarget.form?.requestSubmit();
         }} />
-      <button className="icon-button chat-send" type="submit" disabled={busy || (!content.trim() && !files.length) || Boolean(attachmentIssue(files))}
+      <button className="icon-button chat-send" type="submit" disabled={busy || (!content.trim() && !files.length)}
         aria-label="Отправить сообщение" title="Отправить сообщение"><Icon name="send" /></button>
     </div>
-  </form>;
+  </form>
+  {preview && <Dialog title={`Выбрано файлов: ${files.length}`} className="chat-file-dialog" close={() => { if (!busy) setPreview(false); }}>
+    <form onSubmit={event => { event.preventDefault(); void send(); }}>
+      {files.length > 0 && <ul className="selected-attachments pane-scroll" aria-label="Выбранные файлы">
+        {files.map((file, index) => <li key={`${index}:${file.name}`}>
+          <span className="chat-file-symbol" aria-hidden="true"><Icon name="file" /></span>
+          <div><span>{file.name}</span><small>{fileSize(file.size)}</small></div>
+          <button type="button" className="secondary icon-button" disabled={busy} aria-label={`Удалить ${file.name}`}
+            onClick={() => updateFiles(files.filter((_, position) => index !== position))}><Icon name="close" /></button>
+        </li>)}
+      </ul>}
+      <button className="secondary" type="button" disabled={busy} aria-description={fileLimits}
+        onClick={() => extraPicker.current?.click()}><Icon name="clip" />Добавить ещё</button>
+      <input ref={extraPicker} aria-label="Дополнительные файлы" type="file" multiple accept=".pdf,.docx,.xlsx,.pptx,.txt,.md"
+        hidden disabled={busy} onChange={chooseFiles} />
+      <div className="chat-file-caption">
+        <textarea rows={2} maxLength={4000} aria-label="Подпись" placeholder="Добавить подпись" disabled={busy}
+          value={content} onChange={event => updateContent(event.target.value)} />
+        <button className="icon-button" type="submit" disabled={busy || Boolean(issue) || (!files.length && !content.trim())}
+          aria-label="Отправить файлы"><Icon name="send" /></button>
+      </div>
+      {(issue || uploadError) && <Feedback tone="error">{issue || uploadError}</Feedback>}
+    </form>
+  </Dialog>}
+  </>;
 }
 
 
@@ -268,7 +295,9 @@ function accessDenied(error: unknown) {
 
 type Menu = { item: Channel | DirectChat; trigger: HTMLElement; point?: {x: number; y: number} };
 
-function ChatMenu({menu, actions, close}: {menu: Menu; actions: {label: string; run: () => void}[]; close: () => void}) {
+type ChatAction = {label: string; run: () => void; danger?: boolean};
+
+function ChatMenu({menu, actions, close}: {menu: Menu; actions: ChatAction[]; close: () => void}) {
   const popup = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const element = popup.current;
@@ -290,7 +319,7 @@ function ChatMenu({menu, actions, close}: {menu: Menu; actions: {label: string; 
       event.key === 'ArrowDown' ? (active + 1) % buttons.length : event.key === 'ArrowUp' ? (active + buttons.length - 1) % buttons.length : -1;
     if (next !== -1) { event.preventDefault(); buttons[next]?.focus(); }
   }}>
-    {actions.map(action => <button key={action.label} role="menuitem" type="button" className="secondary" onClick={() => {
+    {actions.map(action => <button key={action.label} role="menuitem" type="button" className={action.danger ? 'secondary danger' : 'secondary'} onClick={() => {
       close(); action.run();
     }}>{action.label}</button>)}
   </div>;
@@ -311,6 +340,7 @@ export function Chats({ people, userId, directRecipient, request, fail, clearErr
   const [management, setManagement] = useState<RoomManagement>();
   const [roomsRevision, setRoomsRevision] = useState(0);
   const [creating, setCreating] = useState(false);
+  const [newTopic, setNewTopic] = useState<{id: number; trigger: HTMLButtonElement}>();
   const [roomDetails, setRoomDetails] = useState<number>();
   const [menu, setMenu] = useState<Menu>();
   const [leaving, setLeaving] = useState<Channel>();
@@ -625,12 +655,10 @@ export function Chats({ people, userId, directRecipient, request, fail, clearErr
     } catch (error) { if (operation === searchNavigation.current) fail(error); }
   }
 
-  async function sent(id: number, sentTopic?: string) {
+  async function sent(id: number) {
     const delivered = await request<Message>('/messages/' + id);
     setIncoming(items => merge(items, [delivered]));
-    if (target?.kind === 'channel' && target.create && sentTopic) {
-      select({ kind: 'channel', id: target.id, topic: sentTopic });
-    } else if (target?.kind === 'contact' && delivered.conversation) {
+    if (target?.kind === 'contact' && delivered.conversation) {
       select({ kind: 'direct', anchor: delivered.id, conversation: delivered.conversation, latest: delivered });
     }
   }
@@ -647,7 +675,7 @@ export function Chats({ people, userId, directRecipient, request, fail, clearErr
 
   const title = searchOpen ? 'Результаты поиска' : target?.kind === 'direct' ? conversationTitle(target.conversation)
     : channel ? channel.name : target?.kind === 'contact' ? target.person.display_name : undefined;
-  const composerTarget = !searchOpen && target && (target.kind !== 'channel' || channel && channel.member !== false && (topic !== undefined || target.create)) ? target : undefined;
+  const composerTarget = !searchOpen && target && (target.kind !== 'channel' || channel && channel.member !== false && topic !== undefined) ? target : undefined;
   const composerKey = composerTarget && chatKey(composerTarget);
   const openThread = searchOpen || Boolean(composerTarget || channel);
   const activeMenu = channel ?? (target?.kind === 'direct' ? target : undefined);
@@ -659,7 +687,7 @@ export function Chats({ people, userId, directRecipient, request, fail, clearErr
   const menuItem = menu?.item;
   const menuScope = menuItem && 'anchor' in menuItem ? {anchor: menuItem.anchor} : menuItem ? {channelId: menuItem.id} : undefined;
   const menuPin = menuItem && ('anchor' in menuItem ? pinKey(menuItem) : 'channel:' + menuItem.id);
-  const actions: {label: string; run: () => void}[] = [];
+  const actions: ChatAction[] = [];
   if (menuItem && menuScope && menuPin && ('anchor' in menuItem || menuItem.member !== false)) {
     actions.push({label: pins.includes(menuPin) ? 'Открепить' : 'Закрепить', run: () => togglePin(menuPin)},
       {label: 'Пометить прочитанным', run: () => {
@@ -668,7 +696,8 @@ export function Chats({ people, userId, directRecipient, request, fail, clearErr
   }
   if (menuItem && !('anchor' in menuItem)) {
     actions.push({label: menuItem.canManage ? 'Управление' : 'Участники', run: () => setRoomDetails(menuItem.id)});
-    if (menuItem.member !== false) actions.push({label: menuItem.kind === 'group' ? 'Покинуть группу' : 'Покинуть канал', run: () => setLeaving(menuItem)});
+    if (menuItem.member !== false) actions.push({label: menuItem.kind === 'group' ? 'Покинуть группу' : 'Покинуть канал',
+      danger: true, run: () => setLeaving(menuItem)});
   }
 
   async function leaveRoom() {
@@ -707,8 +736,8 @@ export function Chats({ people, userId, directRecipient, request, fail, clearErr
                 showDetail(searchField.current ?? undefined);
               }
             }}>
-              <input ref={searchField} aria-label="Поиск по сообщениям" type="search" name="query" maxLength={100} required placeholder="Поиск в чатах" />
-              <button className="icon-button secondary" type="submit" aria-label="Найти" title="Найти" disabled={sending}><Icon name="search" /></button>
+              <SearchField ref={searchField} label="Поиск по сообщениям" name="query" maxLength={100} required
+                placeholder="Поиск в чатах" submit={{ disabled: sending }} />
             </form>
             <button className="icon-button secondary" type="button" aria-label="Новый чат" title="Новый чат"
               disabled={sending} onClick={() => {changedRoom(); setCreating(true);}}><Icon name="plus" /></button>
@@ -729,7 +758,8 @@ export function Chats({ people, userId, directRecipient, request, fail, clearErr
                 : <ChannelEntry key={row.key} channel={row.item} pinned={pinned} disabled={sending} expanded={expanded.has(row.item.id)}
                   menu={(trigger, point) => setMenu({item: row.item, trigger, point})}
                   active={!searchOpen && target?.kind === 'channel' && target.id === row.item.id ? target : undefined}
-                  latest={row.latest} unread={unread?.channels.find(channel => channel.id === row.item.id)?.topics ?? []} request={request} fail={fail}
+                  latest={row.latest} unread={unread?.channels.find(channel => channel.id === row.item.id)?.topics ?? []}
+                  revision={roomsRevision} request={request} fail={fail}
                   toggle={trigger => {
                     if (sending) return;
                     if (row.item.member === false || row.item.kind === 'group') show({kind: 'channel', id: row.item.id,
@@ -741,7 +771,10 @@ export function Chats({ people, userId, directRecipient, request, fail, clearErr
                       return next;
                     });
                   }}
-                  choose={(value, button) => show({ kind: 'channel', id: row.item.id, topic: value ?? undefined, create: value === null }, button)} />;
+                  choose={(value, button) => {
+                    if (value === null) setNewTopic({ id: row.item.id, trigger: button });
+                    else show({ kind: 'channel', id: row.item.id, topic: value }, button);
+                  }} />;
             })}
           </ul>
           {!offline && !feed.busy && !rows.length && <Feedback tone="empty">Чатов пока нет.</Feedback>}
@@ -761,7 +794,7 @@ export function Chats({ people, userId, directRecipient, request, fail, clearErr
               <button className="thread-room-title" type="button" onClick={() => setRoomDetails(channel.id)}>{title}</button> : title}</h3>
             {!searchOpen && channel && <div className="thread-subtitle">
               <span>{channel.member === false ? 'Управление' : channel.kind === 'group' ? 'Группа' :
-                topic !== undefined ? topic || 'Общий чат' : target?.kind === 'channel' && target.create ? 'Новая тема' : 'Канал'}</span>
+                topic !== undefined ? topic || 'Общий чат' : 'Канал'}</span>
               {channel.private && channel.kind !== 'group' && <Badge>Закрытый канал</Badge>}
             </div>}
             {!searchOpen && target?.kind === 'direct' && <span className="meta">{isGroup(target.conversation) ? 'Группа' : 'Личная беседа'}</span>}
@@ -796,20 +829,25 @@ export function Chats({ people, userId, directRecipient, request, fail, clearErr
     </div>
     {menu && actions.length > 0 && <ChatMenu menu={menu} actions={actions} close={closeMenu} />}
     {creating && <CreateRoom people={people.filter(person => person.id !== userId)} management={management} request={request}
-      close={() => setCreating(false)} created={(id, kind, name, avatar) => {
+      close={() => setCreating(false)} created={(id, kind, name, avatar, firstTopic) => {
         setCreating(false);
         setChannels(items => items.some(item => item.id === id) ? items : [...items, {id, kind, name, avatar, private: true, managed: true, canManage: true}]);
         setExpanded(ids => new Set([...ids, id]));
         setFilter('all');
-        show({kind: 'channel', id, topic: kind === 'group' ? '' : undefined});
+        show({kind: 'channel', id, topic: kind === 'group' ? '' : firstTopic});
         changedRoom();
       }} />}
+    {newTopic && <CreateTopic id={newTopic.id} request={request} close={() => setNewTopic(undefined)} created={name => {
+      show({ kind: 'channel', id: newTopic.id, topic: name }, newTopic.trigger);
+      setNewTopic(undefined);
+      changedRoom();
+    }} />}
     {details && <RoomDetails key={details.id} room={details} people={people} userId={userId} request={request}
       close={() => setRoomDetails(undefined)} changed={changedRoom} />}
     {leaving && <Dialog title={leaving.kind === 'group' ? 'Покинуть группу?' : 'Покинуть канал?'} close={() => {if (!leavingBusy) setLeaving(undefined);}}>
       <p>{leaving.name}. После выхода история и вложения будут недоступны.</p>
       <div className="actions"><button className="secondary" type="button" disabled={leavingBusy} onClick={() => setLeaving(undefined)}>Отмена</button>
-        <button type="button" disabled={leavingBusy} onClick={() => void leaveRoom()}>Покинуть</button></div>
+        <button className="secondary danger" type="button" disabled={leavingBusy} onClick={() => void leaveRoom()}>Покинуть</button></div>
     </Dialog>}
   </section>;
 }

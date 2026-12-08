@@ -16,7 +16,7 @@ import { chatAttachmentCount, ChatUploadGuard, uploadPayload, type ChatAttachmen
 import { chatAttachmentStorage } from './attachment-storage.js';
 import { chatEvents } from './events.js';
 import { canStartDirectContact, contactDirectory } from '../staff/directory.js';
-import { channelMetadata } from './channel-management.js';
+import { channelMetadata, topicName } from './channel-management.js';
 
 function historyPosition(before: unknown, around: unknown) {
   if (before !== undefined && around !== undefined) throw new BadRequestException('Укажите одну позицию в истории');
@@ -106,9 +106,33 @@ export class ConversationsController {
     const credential = await individual((await currentUser(request)).id);
     await requireSubscription(credential, id);
     const { topics } = await zulip<{ topics: { name: string }[] }>(`users/me/${id}/topics?allow_empty_topic_name=true`, credential);
+    const { rows } = await db.query<{ name: string }>(
+      'SELECT name FROM channel_topic_draft WHERE channel_id = $1 ORDER BY created_at DESC, name', [id]
+    );
     await requireSubscription(credential, id);
     await currentUser(request);
-    return topics.map(topic => topic.name);
+    const names = new Map(topics.map(({ name }) => [name.toLowerCase(), name]));
+    for (const { name } of rows) if (!names.has(name.toLowerCase())) names.set(name.toLowerCase(), name);
+    return [...names.values()];
+  }
+
+  @Post('channels/:id/topics')
+  async addTopic(@Req() request: IncomingMessage, @Param('id') rawId: string, @Body() input: unknown) {
+    const user = await currentUser(request);
+    const id = numberId(rawId);
+    const name = topicName(fields(input, ['name']).name);
+    const credential = await individual(user.id);
+    await requireSubscription(credential, id);
+    const { stream } = await zulip<{ stream: { topics_policy?: string; is_archived?: boolean } }>(`streams/${id}`, credential);
+    if (stream.is_archived || stream.topics_policy === 'empty_topic_only') throw new NotFoundException();
+    const { topics } = await zulip<{ topics: { name: string }[] }>(`users/me/${id}/topics?allow_empty_topic_name=true`, credential);
+    const existing = topics.find(topic => topic.name.toLowerCase() === name.toLowerCase());
+    await requireSubscription(credential, id);
+    await currentUser(request);
+    if (existing) return existing;
+    const { rows: [topic] } = await db.query<{ name: string }>(`INSERT INTO channel_topic_draft (channel_id, name)
+      VALUES ($1, $2) ON CONFLICT (channel_id, lower(name)) DO UPDATE SET name = channel_topic_draft.name RETURNING name`, [id, name]);
+    return topic;
   }
 
   @Get('channels/:id/messages')

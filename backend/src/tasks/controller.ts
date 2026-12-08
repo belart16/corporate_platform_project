@@ -1,18 +1,18 @@
-import { BadRequestException, Body, ConflictException, Controller, Get, Headers, NotFoundException, Param, Post, Req, Res,
-  UploadedFiles, UseGuards, UseInterceptors } from '@nestjs/common';
+import { BadRequestException, Body, ConflictException, Controller, ForbiddenException, Get, Headers, Injectable, NotFoundException,
+  Param, Post, Req, Res, UploadedFiles, UseGuards, UseInterceptors, type CanActivate, type ExecutionContext } from '@nestjs/common';
 import { FilesInterceptor } from '@nestjs/platform-express';
 import { createHash, randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { currentUser } from '../auth/session.js';
+import { canCreateStandaloneTask, currentUser } from '../auth/session.js';
 import { chatAttachmentCount } from '../conversations/attachment.js';
 import { chatAttachmentStorage } from '../conversations/attachment-storage.js';
 import { db, transaction } from '../db.js';
 import { attachmentHeaders, chatAttachmentLimit, download, fields, numberId, text, uuid } from '../http.js';
 import { mailboxReference, materialReference, readAttachment, readSource } from '../mail/store.js';
-import { resultFileContent, saveTaskResult, TaskResultUploadGuard } from './result-files.js';
+import { saveTaskResult, taskFileContent, taskMultipartPayload, taskUploads, TaskResultUploadGuard, uploadChunks, type Upload } from './result-files.js';
 
 const view = `id, creator_id, assignee_id,
   (SELECT creator.display_name FROM app_user creator WHERE creator.id = task.creator_id) AS creator_name,
@@ -28,18 +28,40 @@ const visible = `(creator_id = $1 OR assignee_id = $1 OR EXISTS (
     AND u.active AND u.staff_role = 'head' AND u.department_id = g.department_id AND g.department_id = task.department_id
 ))`;
 
+const taskUploadOptions = { storage: chatAttachmentStorage, limits: {
+  fileSize: chatAttachmentLimit + 1, files: chatAttachmentCount, fields: 1, fieldSize: 32_000, parts: chatAttachmentCount + 2
+} };
+
+@Injectable()
+export class TaskCreationUploadGuard implements CanActivate {
+  async canActivate(context: ExecutionContext) {
+    const request = context.switchToHttp().getRequest<IncomingMessage>();
+    const user = await currentUser(request);
+    if (!request.headers['content-type']?.startsWith('multipart/form-data')) return true;
+    if (await canCreateStandaloneTask(user)) return true;
+    if ((await db.query('SELECT 1 FROM mailbox_access WHERE user_id = $1 AND can_read AND can_assign LIMIT 1', [user.id])).rowCount) return true;
+    throw new ForbiddenException('У вас нет права создавать поручения с файлами');
+  }
+}
+
 async function taskMaterials(actorId: string, taskId: string, fileId?: number) {
-  const { rows: [task] } = await db.query<{ source_id: string; attachment_ids: string[] }>(
+  const { rows: [task] } = await db.query<{ source_id: string | null; attachment_ids: string[] }>(
     `SELECT source_id, attachment_ids FROM task WHERE id = $2 AND ${visible}
      AND ($3::bigint IS NULL OR $3 = ANY(attachment_ids))`, [actorId, taskId, fileId ?? null]
   );
-  if (!task) throw new NotFoundException();
+  if (!task?.source_id) throw new NotFoundException();
   const access = await materialReference(actorId, task.source_id, fileId);
   return { access, selected: task.attachment_ids };
 }
 
 @Controller('api/v1')
 export class TasksController {
+  @Get('tasks/assignees')
+  async assignees(@Req() request: IncomingMessage) {
+    if (!await canCreateStandaloneTask(await currentUser(request))) throw new ForbiddenException('У вас нет права создавать поручения без письма');
+    return (await db.query('SELECT id, display_name FROM app_user WHERE active AND NOT technician ORDER BY display_name, id')).rows;
+  }
+
   @Get('tasks')
   async list(@Req() request: IncomingMessage) {
     const user = await currentUser(request);
@@ -53,7 +75,9 @@ export class TasksController {
     const user = await currentUser(request);
     const { rows: [task] } = await db.query(
       `SELECT ${view}, COALESCE((SELECT jsonb_agg(jsonb_build_object('id', f.id, 'filename', filename, 'size', size) ORDER BY position)
-       FROM task_result_file f WHERE f.task_id = task.id), '[]'::jsonb) AS result_files
+       FROM task_result_file f WHERE f.task_id = task.id), '[]'::jsonb) AS result_files,
+       COALESCE((SELECT jsonb_agg(jsonb_build_object('id', f.id, 'filename', filename, 'size', size) ORDER BY position)
+       FROM task_instruction_file f WHERE f.task_id = task.id), '[]'::jsonb) AS instruction_files
        FROM task WHERE id = $2 AND ${visible}`, [user.id, uuid(id)]
     );
     if (!task) throw new NotFoundException();
@@ -90,11 +114,20 @@ export class TasksController {
   }
 
   @Post('tasks')
-  async assign(@Req() request: IncomingMessage, @Body() input: unknown, @Headers('idempotency-key') key: string) {
+  @UseGuards(TaskCreationUploadGuard)
+  @UseInterceptors(FilesInterceptor('file', chatAttachmentCount, taskUploadOptions))
+  async assign(@Req() request: IncomingMessage, @Body() input: unknown, @Headers('idempotency-key') key: string,
+    @UploadedFiles() uploads: Upload[] = []) {
+    try { return await this.createTask(request, input, key, uploads); }
+    finally { await Promise.all(uploads.map(file => rm(file.path, { force: true }))); }
+  }
+
+  private async createTask(request: IncomingMessage, input: unknown, key: string, uploads: Upload[]) {
     const user = await currentUser(request);
-    const body = fields(input, ['sourceId', 'assigneeId', 'instruction', 'dueAt', 'attachmentIds']);
-    const source = await mailboxReference(user.id, uuid(body.sourceId), 'assign');
-    const { article } = await readSource(source);
+    const body = fields(uploads.length ? taskMultipartPayload(input) : input,
+      ['sourceId', 'assigneeId', 'instruction', 'dueAt', 'attachmentIds', ...(uploads.length ? ['filenames'] : [])]);
+    const source = body.sourceId === undefined ? null : await mailboxReference(user.id, uuid(body.sourceId), 'assign');
+    if (!source && !await canCreateStandaloneTask(user)) throw new ForbiddenException('У вас нет права создавать поручения без письма');
     const instruction = text(body.instruction, 4000);
     const assignee = uuid(body.assigneeId);
     const requestKey = uuid(key);
@@ -102,28 +135,51 @@ export class TasksController {
     if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{3})?Z$/.test(due) || !Number.isFinite(Date.parse(due))) {
       throw new BadRequestException('Укажите срок');
     }
-    if (!Array.isArray(body.attachmentIds) || body.attachmentIds.length > 20) {
+    const attachmentIds = body.attachmentIds ?? [];
+    if (!Array.isArray(attachmentIds) || attachmentIds.length > 20 || (!source && attachmentIds.length)) {
       throw new BadRequestException('Укажите разрешённые вложения');
     }
-    const selected = [...new Set(body.attachmentIds.map(numberId))].sort((a, b) => a - b);
-    if (selected.some(id => !article.attachments.some(file => file.id === id))) throw new NotFoundException();
-    const fingerprint = createHash('sha256').update(JSON.stringify([source.id, assignee, instruction, due, selected])).digest('hex');
-    await currentUser(request);
+    const selected = [...new Set(attachmentIds.map(numberId))].sort((a, b) => a - b);
+    if (source) {
+      const { article } = await readSource(source);
+      if (selected.some(id => !article.attachments.some(file => file.id === id))) throw new NotFoundException();
+    }
+    const files = await taskUploads(body.filenames ?? [], uploads);
+    const hash = createHash('sha256').update(JSON.stringify([source?.id ?? null, assignee, instruction, due, selected]));
+    if (files.length) {
+      hash.update(JSON.stringify(files.map(file => [file.filename, file.size])));
+      for (const file of files) for await (const chunk of uploadChunks(file.path)) hash.update(chunk);
+    }
+    const fingerprint = hash.digest('hex');
     return transaction(async client => {
+      await client.query('SELECT pg_advisory_xact_lock_shared(840093)');
+      const actor = await currentUser(request, client);
+      if (!source && !await canCreateStandaloneTask(actor, client)) throw new ForbiddenException('У вас нет права создавать поручения без письма');
       const { rows: [created] } = await client.query(
         `INSERT INTO task (id, creator_id, assignee_id, source_id, instruction, due_at, attachment_ids, request_key, request_hash, department_id)
          SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, u.department_id FROM app_user u
          WHERE u.id = $3 AND u.active AND NOT u.technician
-         AND EXISTS (SELECT 1 FROM mailbox_access WHERE user_id = $2 AND group_id = $10 AND can_read AND can_assign)
+         AND ($10::bigint IS NULL OR EXISTS (SELECT 1 FROM mailbox_access WHERE user_id = $2 AND group_id = $10 AND can_read AND can_assign))
          ON CONFLICT (creator_id, request_key) DO NOTHING RETURNING id`,
-        [randomUUID(), user.id, assignee, source.id, instruction, due, selected, requestKey, fingerprint, source.group_id]
+        [randomUUID(), actor.id, assignee, source?.id ?? null, instruction, due, selected, requestKey, fingerprint, source?.group_id ?? null]
       );
       if (created) {
+        for (const [position, file] of files.entries()) {
+          const fileId = randomUUID();
+          await client.query('INSERT INTO task_instruction_file (id, task_id, position, filename, size) VALUES ($1, $2, $3, $4, $5)',
+            [fileId, created.id, position, file.filename, file.size]);
+          let offset = 0;
+          for await (const chunk of uploadChunks(file.path)) {
+            await client.query('INSERT INTO task_instruction_file_chunk (file_id, byte_offset, content) VALUES ($1, $2, $3)', [fileId, offset, chunk]);
+            offset += chunk.length;
+          }
+          if (offset !== file.size) throw new Error('Вложение поручения изменилось при чтении');
+        }
         await client.query('INSERT INTO task_outbox (task_id) VALUES ($1)', [created.id]);
         return created;
       }
       const { rows: [prior] } = await client.query(
-        'SELECT id, request_hash FROM task WHERE creator_id = $1 AND request_key = $2', [user.id, requestKey]
+        'SELECT id, request_hash FROM task WHERE creator_id = $1 AND request_key = $2', [actor.id, requestKey]
       );
       if (!prior) throw new NotFoundException();
       if (prior.request_hash !== fingerprint) throw new ConflictException('Ключ уже использован для другого поручения');
@@ -133,10 +189,7 @@ export class TasksController {
 
   @Post('tasks/:id/result')
   @UseGuards(TaskResultUploadGuard)
-  @UseInterceptors(FilesInterceptor('file', chatAttachmentCount, {
-    storage: chatAttachmentStorage,
-    limits: { fileSize: chatAttachmentLimit + 1, files: chatAttachmentCount, fields: 1, fieldSize: 32_000, parts: chatAttachmentCount + 2 }
-  }))
+  @UseInterceptors(FilesInterceptor('file', chatAttachmentCount, taskUploadOptions))
   async result(@Req() request: IncomingMessage, @Param('id') id: string, @Body() input: unknown,
     @UploadedFiles() uploads: { path: string }[] = []) {
     try { return await saveTaskResult(request, uuid(id), input, uploads); }
@@ -146,15 +199,25 @@ export class TasksController {
   @Get('tasks/:id/result/files/:file')
   async resultFile(@Req() request: IncomingMessage, @Res() response: ServerResponse,
     @Param('id') id: string, @Param('file') file: string) {
+    await this.taskDownload('result', request, response, id, file);
+  }
+
+  @Get('tasks/:id/instruction/files/:file')
+  async instructionFile(@Req() request: IncomingMessage, @Res() response: ServerResponse,
+    @Param('id') id: string, @Param('file') file: string) {
+    await this.taskDownload('instruction', request, response, id, file);
+  }
+
+  private async taskDownload(kind: 'result' | 'instruction', request: IncomingMessage, response: ServerResponse, id: string, file: string) {
     const user = await currentUser(request);
     const fileId = uuid(file);
     const { rows: [attachment] } = await db.query<{ filename: string; size: number }>(
-      `SELECT filename, size FROM task_result_file f JOIN task ON task.id = f.task_id
+      `SELECT filename, size FROM task_${kind}_file f JOIN task ON task.id = f.task_id
        WHERE task.id = $2 AND f.id = $3 AND ${visible}`, [user.id, uuid(id), fileId]
     );
     if (!attachment) throw new NotFoundException();
     response.writeHead(200, { ...attachmentHeaders(attachment.filename), 'Content-Length': attachment.size });
-    await pipeline(Readable.from(resultFileContent(fileId, attachment.size)), response);
+    await pipeline(Readable.from(taskFileContent(kind, fileId, attachment.size)), response);
   }
 
   @Get('notifications')

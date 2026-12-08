@@ -8,7 +8,7 @@ import { currentUser } from '../auth/session.js';
 import { db } from '../db.js';
 import { download, fields, numberId, text, uuid } from '../http.js';
 import { zammad, type Article } from '../integrations/zammad/client.js';
-import { materialReference, mailboxReference, readAttachment, readSource, type Reference } from './store.js';
+import { materialReference, mailboxReference, mayReplyFromMailbox, readAttachment, readSource, type Reference } from './store.js';
 import { signedBody } from './webhook.js';
 
 function mailMetadata(article?: Article) {
@@ -93,7 +93,7 @@ export class MailController {
     const reserved = await db.query(
       `INSERT INTO mail_reply (id, actor_id, request_key, source_id, request_hash)
        SELECT $1, $2, $3, $4, $5 WHERE EXISTS (SELECT 1 FROM mailbox_access g JOIN mail_article a USING (group_id)
-         WHERE a.id = $4 AND g.user_id = $2 AND g.can_read AND g.can_reply)
+         WHERE a.id = $4 AND g.user_id = $2 AND g.can_read AND ${mayReplyFromMailbox})
        ON CONFLICT (actor_id, request_key) DO NOTHING`,
       [id, user.id, requestKey, ref.id, requestHash]
     );

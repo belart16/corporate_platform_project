@@ -396,6 +396,13 @@
           "404": {"description": "Канал недоступен"},
           "503": {"description": "Интеграция временно недоступна"}
         }
+      },
+      "post": {
+        "summary": "Подготовить именованную тему в доступном канале до первого сообщения",
+        "parameters": [{"$ref": "#/components/parameters/ChatChannelId"}, {"$ref": "#/components/parameters/PlatformOrigin"}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/TopicName"}}}},
+        "responses": {"201": {"description": "Название темы", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/TopicName"}}}},
+          "400": {"description": "Название темы недопустимо"}, "404": {"description": "Канал недоступен или использует общую тему"}}
       }
     },
     "/api/v1/channels/{id}/messages": {
@@ -461,7 +468,8 @@
         "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "properties": {
           "departmentId": {"type": "string", "format": "uuid"}, "name": {"type": "string", "minLength": 1, "maxLength": 60},
           "avatar": {"$ref": "#/components/schemas/RoomAvatar"}, "historyForNewMembers": {"type": "boolean"},
-          "memberIds": {"type": "array", "items": {"type": "string", "format": "uuid"}}
+          "memberIds": {"type": "array", "items": {"type": "string", "format": "uuid"}},
+          "firstTopic": {"type": "string", "minLength": 1, "maxLength": 60}
         }, "required": ["departmentId", "name"], "additionalProperties": false}}}},
         "responses": {
           "201": {"description": "Канал создан", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ChatId"}}}},
@@ -1240,7 +1248,7 @@
         }
       },
       "post": {
-        "summary": "Назначить поручение из письма",
+        "summary": "Назначить поручение из письма или по отдельному праву, с файлами инструкции по выбору",
         "parameters": [
           {
             "name": "Idempotency-Key",
@@ -1269,7 +1277,12 @@
               "schema": {
                 "$ref": "#/components/schemas/Assign"
               }
-            }
+            },
+            "multipart/form-data": {"schema": {"type": "object", "required": ["payload", "file"], "properties": {
+              "payload": {"type": "string", "description": "JSON объекта Assign с массивом filenames в порядке отправки файлов"},
+              "file": {"type": "array", "minItems": 1, "maxItems": 5, "items": {"type": "string", "format": "binary"},
+                "description": "Общий объём до 100 МиБ"}
+            }}}
           }
         },
         "responses": {
@@ -1344,6 +1357,15 @@
             }
           }
         }
+      }
+    },
+    "/api/v1/tasks/assignees": {
+      "get": {
+        "summary": "Список исполнителей для самостоятельного поручения, включая текущего сотрудника",
+        "responses": {"200": {"description": "Доступные исполнители", "content": {"application/json": {"schema": {"type": "array",
+          "items": {"type": "object", "required": ["id", "display_name"], "properties": {
+            "id": {"type": "string", "format": "uuid"}, "display_name": {"type": "string"}
+          }}}}}}, "403": {"description": "Нет права создавать самостоятельные поручения"}}
       }
     },
     "/api/v1/tasks/{id}": {
@@ -1438,6 +1460,15 @@
           "404": { "description": "Объект недоступен" },
           "503": { "description": "Зависимость недоступна" }
         }
+      }
+    },
+    "/api/v1/tasks/{id}/instruction/files/{file}": {
+      "get": {
+        "summary": "Скачать файл инструкции по действующим правам на поручение",
+        "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "format": "uuid"}},
+          {"name": "file", "in": "path", "required": true, "schema": {"type": "string", "format": "uuid"}}],
+        "responses": {"200": {"description": "Байты файла", "content": {"application/octet-stream": {"schema": {"type": "string", "format": "binary"}}}},
+          "404": {"description": "Поручение или вложение недоступно"}}
       }
     },
     "/api/v1/tasks/{id}/result/files/{file}": {
@@ -2393,7 +2424,7 @@
           "userId": {"type": "string", "format": "uuid"},
           "operation": {
             "type": "string",
-            "enum": ["mail_read", "mail_reply", "mail_assign", "department_tasks", "mail_material"]
+            "enum": ["mail_read", "mail_reply", "mail_assign", "department_tasks", "mail_material", "task_create"]
           },
           "groupId": {"type": "string", "pattern": "^[0-9]+$"},
           "departmentId": {"type": "string", "format": "uuid"},
@@ -2402,7 +2433,7 @@
         },
         "required": ["userId", "operation"],
         "additionalProperties": false,
-        "description": "department_tasks требует departmentId. Операции ящика требуют groupId. Для mail_material также нужны sourceId и attachmentIds."
+        "description": "department_tasks требует departmentId. Операции ящика требуют groupId. Для mail_material также нужны sourceId и attachmentIds. task_create выдаётся директором без области."
       },
       "DelegationInput": {
         "type": "object",
@@ -2439,7 +2470,7 @@
           "user_id": {"type": "string", "format": "uuid"},
           "operation": {
             "type": "string",
-            "enum": ["mail_read", "mail_reply", "mail_assign", "department_tasks", "mail_material"]
+            "enum": ["mail_read", "mail_reply", "mail_assign", "department_tasks", "mail_material", "task_create"]
           },
           "recipient_name": {"type": "string"},
           "group_id": {"type":["string", "null"],"pattern": "^[0-9]+$"},
@@ -2581,7 +2612,8 @@
             "type": "boolean",
             "description": "Доступ к техническому разделу сотрудников"
           },
-          "can_manage_permissions": {"type": "boolean", "description": "Есть действующее полномочие управления бизнес-правами"}
+          "can_manage_permissions": {"type": "boolean", "description": "Есть действующее полномочие управления бизнес-правами"},
+          "can_create_tasks": {"type": "boolean", "description": "Можно создавать поручения без исходного письма"}
         },
         "required": [
           "id",
@@ -2589,7 +2621,8 @@
           "email",
           "session_expires_at",
           "can_manage_staff",
-          "can_manage_permissions"
+          "can_manage_permissions",
+          "can_create_tasks"
         ],
         "additionalProperties": false
       },
@@ -2895,12 +2928,18 @@
         ],
         "additionalProperties": false
       },
+      "TopicName": {"type": "object", "required": ["name"], "additionalProperties": false,
+        "properties": {"name": {"type": "string", "minLength": 1, "maxLength": 60}}},
+      "TaskFile": {"type": "object", "required": ["id", "filename", "size"], "properties": {
+        "id": {"type": "string", "format": "uuid"}, "filename": {"type": "string"}, "size": {"type": "integer", "minimum": 0}
+      }},
       "Assign": {
         "type": "object",
         "properties": {
           "sourceId": {
             "type": "string",
-            "format": "uuid"
+            "format": "uuid",
+            "description": "Письмо, если поручение поставлено из почты"
           },
           "assigneeId": {
             "type": "string",
@@ -2924,11 +2963,9 @@
           }
         },
         "required": [
-          "sourceId",
           "assigneeId",
           "instruction",
-          "dueAt",
-          "attachmentIds"
+          "dueAt"
         ],
         "additionalProperties": false
       },
@@ -2974,11 +3011,8 @@
             ],
             "format": "date-time"
           },
-          "result_files": {"type": "array", "description": "Доступно в карточке поручения", "items": {
-            "type": "object", "required": ["id", "filename", "size"], "properties": {
-              "id": {"type": "string", "format": "uuid"}, "filename": {"type": "string"}, "size": {"type": "integer", "minimum": 0}
-            }
-          }}
+          "result_files": {"type": "array", "description": "Файлы результата в карточке", "items": {"$ref": "#/components/schemas/TaskFile"}},
+          "instruction_files": {"type": "array", "description": "Собственные файлы автора инструкции в карточке", "items": {"$ref": "#/components/schemas/TaskFile"}}
         },
         "required": [
           "id",

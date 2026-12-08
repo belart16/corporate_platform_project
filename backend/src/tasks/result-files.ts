@@ -8,7 +8,27 @@ import { db, transaction } from '../db.js';
 import { fields, safeAttachmentName, text, uuid } from '../http.js';
 
 const chunkSize = 1024 * 1024;
-type Upload = { path: string };
+export type Upload = { path: string };
+
+export function taskMultipartPayload(input: unknown) {
+  const raw = text(fields(input, ['payload']).payload, 32_000);
+  try { return JSON.parse(raw) as unknown; } catch { throw new BadRequestException('Неверные данные поручения'); }
+}
+
+export async function taskUploads(filenames: unknown, uploads: Upload[]) {
+  if (!Array.isArray(filenames) || filenames.length !== uploads.length) {
+    throw new BadRequestException('Для каждого файла укажите одно имя');
+  }
+  return Promise.all(uploads.map(async ({ path }, index) => {
+    const filename = safeAttachmentName(text(filenames[index], 255));
+    if (!filename) throw new BadRequestException('Укажите имя файла');
+    return { path, filename, size: (await stat(path)).size };
+  }));
+}
+
+export function uploadChunks(path: string) {
+  return createReadStream(path, { highWaterMark: chunkSize });
+}
 
 @Injectable()
 export class TaskResultUploadGuard implements CanActivate {
@@ -23,18 +43,8 @@ export class TaskResultUploadGuard implements CanActivate {
 
 async function readPayload(input: unknown, uploads: Upload[]) {
   if (!uploads.length) return { result: text(fields(input, ['result']).result, 4000), files: [] };
-  const raw = text(fields(input, ['payload']).payload, 32_000);
-  let payload: unknown;
-  try { payload = JSON.parse(raw); } catch { throw new BadRequestException('Неверные данные результата'); }
-  const { result, filenames } = fields(payload, ['result', 'filenames']);
-  if (!Array.isArray(filenames) || filenames.length !== uploads.length) {
-    throw new BadRequestException('Для каждого файла укажите одно имя');
-  }
-  const files = await Promise.all(uploads.map(async ({ path }, index) => {
-    const filename = safeAttachmentName(text(filenames[index], 255));
-    if (!filename) throw new BadRequestException('Укажите имя файла');
-    return { path, filename, size: (await stat(path)).size };
-  }));
+  const { result, filenames } = fields(taskMultipartPayload(input), ['result', 'filenames']);
+  const files = await taskUploads(filenames, uploads);
   return { result: result === undefined || result === '' ? null : text(result, 4000), files };
 }
 
@@ -58,7 +68,7 @@ export async function saveTaskResult(request: IncomingMessage, id: string, input
       );
       // Keep database transfers bounded even for a single 100 MiB file.
       let offset = 0;
-      for await (const content of createReadStream(file.path, { highWaterMark: chunkSize })) {
+      for await (const content of uploadChunks(file.path)) {
         hash.update(content);
         if (!submitted) await client.query('INSERT INTO task_result_file_chunk (file_id, byte_offset, content) VALUES ($1, $2, $3)',
           [fileId, offset, content]);
@@ -79,11 +89,11 @@ export async function saveTaskResult(request: IncomingMessage, id: string, input
   });
 }
 
-export async function* resultFileContent(fileId: string, size: number) {
+export async function* taskFileContent(kind: 'result' | 'instruction', fileId: string, size: number) {
   let offset = 0;
   while (offset < size) {
     const { rows: [chunk] } = await db.query<{ content: Buffer }>(
-      'SELECT content FROM task_result_file_chunk WHERE file_id = $1 AND byte_offset = $2', [fileId, offset]
+      `SELECT content FROM task_${kind}_file_chunk WHERE file_id = $1 AND byte_offset = $2`, [fileId, offset]
     );
     if (!chunk) throw new Error('Вложение результата недоступно');
     offset += chunk.content.length;
