@@ -16,10 +16,9 @@ type StaffRequest = <T>(path: string, method?: string, data?: unknown) => Promis
 const employeePath = '/admin/employees';
 const departmentPath = '/admin/departments';
 
-export function Staff({ request, fail, clearError }: {
-  request: StaffRequest; fail: (error: unknown) => void; clearError: () => void;
+export function Staff({ view, request, fail, clearError }: {
+  view: 'people' | 'departments'; request: StaffRequest; fail: (error: unknown) => void; clearError: () => void;
 }) {
-  const [view, setView] = useState<'people' | 'departments'>('people');
   const [departments, setDepartments] = useState<Department[]>([]);
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [loaded, setLoaded] = useState(false);
@@ -70,14 +69,6 @@ export function Staff({ request, fail, clearError }: {
     finally { setBusy(false); }
   }
 
-  function changeView(next: 'people' | 'departments') {
-    setView(next);
-    setSelected(null);
-    setEditingDepartment(null);
-    setMessage('');
-    clearError();
-  }
-
   const selectedEmployee = employees.find(employee => employee.id === selected);
   const selectedDepartment = departments.find(department => department.id === editingDepartment);
   const employeeCardOpen = selected === 'new' || Boolean(selectedEmployee);
@@ -105,13 +96,7 @@ export function Staff({ request, fail, clearError }: {
   }
 
   return <section aria-labelledby="staff-title" className="staff">
-    <h2 id="staff-title" className="sr-only">Сотрудники</h2>
-    <div className="staff-actions" role="group" aria-label="Справочники">
-      <button type="button" className="secondary" aria-pressed={view === 'people'}
-        onClick={() => changeView('people')}>Список сотрудников</button>
-      <button type="button" className="secondary" aria-pressed={view === 'departments'}
-        onClick={() => changeView('departments')}>Подразделения</button>
-    </div>
+    <h3 id="staff-title" className="sr-only">{view === 'people' ? 'Учётные записи' : 'Подразделения'}</h3>
     {(message || !loaded) && <Feedback>{message || 'Загрузка справочников…'}</Feedback>}
 
     {view === 'people' && loaded && <div className={selected ? 'staff-layout staff-selected' : 'staff-layout'}>

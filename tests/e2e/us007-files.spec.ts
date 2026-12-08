@@ -87,6 +87,9 @@ test('US-007 файл в личном чате и группе, проверка
     const page = await a.context.newPage();
     await page.goto('/');
     await page.getByRole('button', { name: 'Новый чат', exact: true }).click();
+    const attachmentButton = page.getByRole('button', { name: 'Добавить файлы', exact: true });
+    await expect(attachmentButton).toHaveAccessibleDescription(/До 5 файлов, всего до 100 МиБ/);
+    await expect(page.locator('#chat-file-limits')).toHaveClass('sr-only');
     await page.getByLabel('Исполнитель', { exact: true }).check();
     await page.getByLabel('Наблюдатель', { exact: true }).check();
     const picker = page.getByLabel('Файлы', { exact: true });
@@ -98,6 +101,7 @@ test('US-007 файл в личном чате и группе, проверка
       input.dispatchEvent(new Event('change', { bubbles: true }));
     }, 100 * 1024 * 1024);
     const selected = page.getByRole('list', { name: 'Выбранные файлы' });
+    await expect(page.locator('#chat-file-limits')).not.toHaveClass('sr-only');
     await expect(selected.getByRole('listitem')).toHaveCount(4);
     await expect(selected.getByText('Превышен лимит', { exact: false })).toBeVisible();
     const oversize = page.getByText('Вложения вместе превышают 100 МиБ.', { exact: true });

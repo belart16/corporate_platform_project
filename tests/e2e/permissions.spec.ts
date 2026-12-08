@@ -79,6 +79,11 @@ test('US-003 / US-004 директор делегирует выдачу и от
     browserContext = await browser.newContext({ baseURL: site.origin, storageState: await director.storageState() });
     const directorPage = await browserContext.newPage();
     await directorPage.goto('/');
+    const directorAccount = directorPage.getByRole('button', { name: 'Меню профиля' });
+    await directorAccount.click();
+    await directorPage.getByRole('button', { name: 'Настройки', exact: true }).click();
+    await expect(directorPage.getByRole('checkbox', { name: 'Закрепить меню на широком экране' })).toBeVisible();
+    await expect(directorPage.getByRole('button', { name: 'Учётные записи' })).toHaveCount(0);
     await directorPage.getByRole('navigation', { name: 'Разделы' }).getByRole('button', { name: 'Сотрудники' }).click();
     await directorPage.getByRole('combobox', { name: 'Сотрудник', exact: true }).selectOption(delegateId, { timeout: 10_000 });
     await directorPage.getByRole('button', { name: 'Делегировать выдачу прав' }).click();
@@ -94,7 +99,7 @@ test('US-003 / US-004 директор делегирует выдачу и от
     const delegateNavigation = delegatePage.getByRole('navigation', { name: 'Разделы' });
     await delegateNavigation.getByRole('button', { name: 'Сотрудники', exact: true }).click();
     await expect(delegatePage.getByRole('heading', { name: 'Права доступа' })).toBeVisible();
-    await expect(delegatePage.getByRole('button', { name: 'Список сотрудников' })).toHaveCount(0);
+    await expect(delegatePage.getByRole('button', { name: 'Учётные записи' })).toHaveCount(0);
     expect((await delegateCatalog.json()).people).not.toContainEqual(expect.objectContaining({ id: outsiderId }));
     expect((await delegate.post(`${endpoint}/delegations`, { data: { ...scope, userId: recipientId } })).status()).toBe(403);
     for (const data of [{ ...grant, userId: delegateId }, { ...grant, userId: outsiderId }, { ...grant, userId: directorId },

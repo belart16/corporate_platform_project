@@ -1,7 +1,7 @@
 import { BadRequestException, ConflictException, ForbiddenException, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import { createHash } from 'node:crypto';
 import { db } from '../db.js';
-import { uploadChatFile, zulip } from '../integrations/zulip/client.js';
+import { uploadChatFile, zulip, ZulipRateLimitException } from '../integrations/zulip/client.js';
 import type { ChatAttachment } from './attachment.js';
 
 export async function sendMessage(userId: string, credential: { email: string; key: string },
@@ -51,7 +51,7 @@ export async function sendMessage(userId: string, credential: { email: string; k
     ({ id } = await send());
   } catch (error) {
     if (error instanceof BadRequestException || error instanceof NotFoundException ||
-      error instanceof UnauthorizedException || error instanceof ForbiddenException) {
+      error instanceof UnauthorizedException || error instanceof ForbiddenException || error instanceof ZulipRateLimitException) {
       await db.query('DELETE FROM chat_send WHERE user_id = $1 AND request_key = $2', [userId, key]);
       throw error;
     }

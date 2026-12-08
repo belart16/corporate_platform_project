@@ -35,6 +35,11 @@ async function sessionCookie(page: Page) {
   return session;
 }
 
+async function accountAction(page: Page, action: 'Мой профиль' | 'Выйти') {
+  await page.getByRole('button', { name: 'Меню профиля' }).click();
+  await page.getByRole('button', { name: action, exact: true }).click();
+}
+
 test('US-001 один вход открывает профиль, чаты, почту и поручения', async ({ page, request }) => {
   await page.goto('/');
   const profile = await signIn(page);
@@ -42,23 +47,27 @@ test('US-001 один вход открывает профиль, чаты, по
     session_expires_at: expect.any(String), can_manage_staff: false, can_manage_permissions: false });
   expect(Date.parse(profile.session_expires_at)).toBeGreaterThan(Date.now());
   const session = await sessionCookie(page);
-  await page.getByRole('button', { name: 'Профиль', exact: true }).click();
+  await accountAction(page, 'Мой профиль');
   const ownProfile = page.getByRole('region', { name: 'Профиль' });
   await expect(ownProfile.getByText(email, { exact: true })).toBeVisible();
   await expect(ownProfile.locator('time')).toHaveAttribute('datetime', profile.session_expires_at);
 
-  const routes = [['Чаты', '/messages'], ['Входящая почта', '/mail/articles'], ['Поручения', '/tasks']];
+  const routes = [
+    ['Чаты', 'Чаты', '/messages'],
+    ['Почта', 'Входящая почта', '/mail/articles'],
+    ['Поручения', 'Поручения', '/tasks']
+  ];
   const navigation = page.getByRole('navigation', { name: 'Разделы' });
-  for (const [section, path] of routes) {
+  for (const [section, heading, path] of routes) {
     const loaded = page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1' + path);
     await navigation.getByRole('button', { name: section, exact: true }).click();
     expect((await loaded).status()).toBe(200);
-    await expect(page.getByRole('heading', { name: section, exact: true })).toBeVisible();
+    await expect(page.getByRole('heading', { name: heading, exact: true })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Войти', exact: true })).toHaveCount(0);
   }
   const restored = await page.reload();
   expect(restored?.ok()).toBe(true);
-  await page.getByRole('button', { name: 'Профиль', exact: true }).click();
+  await accountAction(page, 'Мой профиль');
   await expect(ownProfile.getByText(email, { exact: true })).toBeVisible();
   const profileResponse = await page.request.get('/api/v1/me');
   expect(await profileResponse.json()).toEqual(profile);
@@ -69,7 +78,7 @@ test('US-001 один вход открывает профиль, чаты, по
   expect(forbidden.status()).toBe(403);
   expect((await request.get('/api/v1/me', { headers: cookie })).status()).toBe(200);
 
-  await page.getByRole('button', { name: 'Выйти', exact: true }).click();
+  await accountAction(page, 'Выйти');
   await expect(page.getByRole('button', { name: 'Войти', exact: true })).toBeVisible();
   await expect(navigation).toHaveCount(0);
   for (const path of [...protectedPaths, '/events']) {
@@ -87,9 +96,7 @@ test('US-001 истечение серверной сессии возвраща
   await page.goto('/');
   await signIn(page);
   const session = await sessionCookie(page);
-  const profileButton = page.getByRole('button', { name: 'Профиль', exact: true });
-  await expect(profileButton).toBeVisible();
-  await profileButton.click();
+  await accountAction(page, 'Мой профиль');
   await expect(page.getByRole('region', { name: 'Профиль' }).getByText(email, { exact: true })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 
@@ -115,9 +122,9 @@ test('US-001 истечение серверной сессии возвраща
 
   await signIn(page);
   await expect(page.getByRole('alert')).toHaveCount(0);
-  await page.getByRole('button', { name: 'Профиль', exact: true }).click();
+  await accountAction(page, 'Мой профиль');
   await expect(page.getByRole('region', { name: 'Профиль' }).getByText(email, { exact: true })).toBeVisible();
-  await page.getByRole('button', { name: 'Выйти', exact: true }).click();
+  await accountAction(page, 'Выйти');
   await expect(page.getByRole('button', { name: 'Войти', exact: true })).toBeVisible();
 });
 
@@ -125,25 +132,25 @@ test('US-001 открытые вкладки синхронизируют вхо
   const peer = await context.newPage();
   await Promise.all([page.goto('/'), peer.goto('/')]);
   const peerLogin = peer.getByRole('button', { name: 'Войти', exact: true });
-  const peerProfile = peer.getByRole('button', { name: 'Профиль', exact: true });
+  const peerProfile = peer.getByRole('button', { name: 'Меню профиля' });
   await expect(peerLogin).toBeVisible();
 
   await signIn(page);
   await expect(peerProfile).toBeVisible();
-  await peerProfile.click();
+  await accountAction(peer, 'Мой профиль');
   await expect(peer.getByRole('region', { name: 'Профиль' }).getByText(email, { exact: true })).toBeVisible();
 
-  await page.getByRole('button', { name: 'Выйти', exact: true }).click();
+  await accountAction(page, 'Выйти');
   await expect(peerLogin).toBeVisible();
   await expect(peer.getByRole('navigation')).toHaveCount(0);
   await expect(peer.getByText(email, { exact: true })).toHaveCount(0);
 
   await signIn(peer, 'B');
-  await page.getByRole('button', { name: 'Профиль', exact: true }).click();
+  await accountAction(page, 'Мой профиль');
   await expect(page.getByRole('region', { name: 'Профиль' })
     .getByText('person-b@example.test', { exact: true })).toBeVisible();
   await expect(page.getByText(email, { exact: true })).toHaveCount(0);
-  await peer.getByRole('button', { name: 'Выйти', exact: true }).click();
+  await accountAction(peer, 'Выйти');
   await expect(page.getByRole('button', { name: 'Войти', exact: true })).toBeVisible();
 });
 

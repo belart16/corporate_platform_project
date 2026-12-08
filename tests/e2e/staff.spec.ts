@@ -272,16 +272,20 @@ test('US-002 отклоняет некорректный адрес до соз�
   }
 });
 
-test('US-002 техадмин ведёт сотрудников через экран управления', async ({ page, baseURL, technicianState }) => {
+test('US-002 техадмин ведёт сотрудников через настройки профиля', async ({ page, baseURL, technicianState }) => {
   const site = new URL(baseURL!);
   test.skip(!['localhost', '127.0.0.1'].includes(site.hostname), 'Проверка использует синтетические записи локального стенда.');
   await page.setViewportSize({ width: 390, height: 844 });
   await page.context().addCookies(technicianState.cookies);
   await page.goto('/');
   await page.getByRole('button', { name: 'Открыть меню' }).click();
-  const section = page.getByRole('navigation', { name: 'Разделы' }).getByRole('button', { name: 'Сотрудники', exact: true });
-  await expect(section).toBeVisible();
-  await section.click();
+  const drawer = page.getByRole('dialog', { name: 'Разделы платформы' });
+  await expect(drawer).toBeVisible();
+  await expect(drawer.getByRole('button', { name: 'Сотрудники', exact: true })).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Меню профиля' }).click();
+  await page.getByRole('button', { name: 'Настройки', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Настройки' })).toBeVisible();
   await page.getByRole('button', { name: 'Подразделения', exact: true }).click();
   const suffix = randomUUID().slice(0, 10);
   const first = `Тестовые операции ${suffix}`;
@@ -295,7 +299,7 @@ test('US-002 техадмин ведёт сотрудников через эк�
       await page.getByRole('button', { name: 'Сохранить подразделение' }).click();
       await expect(page.getByText(name, { exact: true })).toBeVisible();
     }
-    await page.getByRole('button', { name: 'Список сотрудников' }).click();
+    await page.getByRole('button', { name: 'Учётные записи' }).click();
     await page.getByRole('button', { name: 'Добавить сотрудника' }).click();
     await page.getByLabel('Имя и фамилия').fill('Тестовый сотрудник экрана');
     await page.getByLabel('Тестовая почта').fill(email);

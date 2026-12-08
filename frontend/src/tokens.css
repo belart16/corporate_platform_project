@@ -13,7 +13,7 @@
   --blue-300: #a7c7f5;
   --blue-100: #e6eefb;
   --blue-50: #e4ecfa;
-  --canvas: #edf2f7;
+  --canvas: var(--slate-50);
   --surface: #fff;
   --sidebar: var(--slate-50);
   --quiet: var(--slate-100);
@@ -43,9 +43,11 @@
   --radius-panel: 1.375rem;
   --radius-control: .75rem;
   --control-height: 2.75rem;
-  --nav-width: 14.625rem;
-  --nav-compact-width: 4.25rem;
-  --workspace-gutter: clamp(1rem, 3.1vw, 3.75rem);
+  --topbar-height: 3.375rem;
+  --nav-width: 13.75rem;
+  --nav-compact-width: 4rem;
+  --workspace-gutter: clamp(1.25rem, 2.25vw, 2rem);
+  --ease-drawer: cubic-bezier(.32, .72, 0, 1);
   --scroll-thumb: #7a879a47;
   --font-ui: system-ui, -apple-system, "Segoe UI", Arial, sans-serif;
   --type-small: .875rem;

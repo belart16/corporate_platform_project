@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import type { Request } from './chat-history';
 import { Badge, Feedback, Icon } from './ui';
 import './fjord-work-items.css';
@@ -14,10 +14,28 @@ type TaskScope = 'mine' | 'set' | 'all';
 type MailAction = 'assign' | 'reply';
 const dateFormat = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'short', year: 'numeric' });
 const timeFormat = new Intl.DateTimeFormat('ru-RU', { hour: '2-digit', minute: '2-digit' });
+const mailDateFormat = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'short' });
 
-function DateTime({ value }: { value: string }) {
+function DateTime({ value, compact = false }: { value: string; compact?: boolean }) {
   const date = new Date(value);
-  return <time dateTime={value}>{dateFormat.format(date)}, {timeFormat.format(date)}</time>;
+  return <time dateTime={value}>{(compact ? mailDateFormat : dateFormat).format(date)}, {timeFormat.format(date)}</time>;
+}
+
+function itemButton(list: HTMLElement | null, id: string) {
+  return list?.querySelector<HTMLButtonElement>(`[data-item-id="${CSS.escape(id)}"]`);
+}
+
+function useDetailReturn(id: string | null) {
+  const list = useRef<HTMLElement>(null);
+  const previous = useRef(id);
+  useEffect(() => {
+    if (!id && previous.current) {
+      const row = itemButton(list.current, previous.current);
+      (row ?? list.current?.querySelector<HTMLInputElement>('input[type="search"]'))?.focus({ preventScroll: true });
+    }
+    previous.current = id;
+  }, [id]);
+  return list;
 }
 
 function Recipient({ people }: { people: Person[] }) {
@@ -35,6 +53,7 @@ export function Inbox({ id, people, openArticle, openTask, fail, request }: {
   const [opened, setOpened] = useState<{ id: string; article?: Article }>();
   const [box, setBox] = useState('');
   const [query, setQuery] = useState('');
+  const list = useDetailReturn(id);
 
   useEffect(() => {
     let active = true;
@@ -62,30 +81,34 @@ export function Inbox({ id, people, openArticle, openTask, fail, request }: {
 
   return <section className={`fjord-mail${id ? ' fjord-mail--detail' : ''}`}>
     <h2 className="sr-only">Входящая почта</h2>
-    <div className="fjord-tabs fjord-mail-filters" role="group" aria-label="Почтовые ящики">
-      <button type="button" className="secondary" aria-pressed={!box} onClick={() => setBox('')}>Все доступные</button>
-      {boxes.length > 1 && boxes.map(item =>
-        <button type="button" className="secondary" key={item} aria-pressed={box === item} onClick={() => setBox(item)}>{item}</button>
-      )}
-    </div>
     <div className="panel fjord-mail-work">
-      <section className="fjord-mail-list" aria-label="Список писем">
+      <section ref={list} className="fjord-mail-list" aria-label="Список писем">
         <div className="fjord-mail-tools">
           <label className="fjord-search">
             <Icon name="search" />
             <span className="sr-only">Поиск по загруженным письмам</span>
-            <input type="search" placeholder="Поиск по загруженным письмам" value={query} onChange={event => setQuery(event.target.value)} />
+            <input type="search" placeholder="Поиск по письмам" value={query} onChange={event => setQuery(event.target.value)} />
           </label>
+          {boxes.length > 1 && <label className="fjord-mailbox">
+            <span className="sr-only">Почтовый ящик</span>
+            <select value={box} onChange={event => setBox(event.target.value)}>
+              <option value="">Все доступные ящики</option>
+              {boxes.map(item => <option key={item} value={item}>{item}</option>)}
+            </select>
+          </label>}
         </div>
         <div className="pane-scroll fjord-mail-rows">
           {!mail ? <Feedback>Загрузка писем…</Feedback> :
             !mail.length ? <Feedback tone="empty">Нет доступных писем.</Feedback> :
             !filtered?.length ? <Feedback tone="empty">Нет писем по выбранному ящику или запросу.</Feedback> :
             <ul>{filtered.map(item => <li key={item.id}>
-              <button type="button" className="fjord-mail-row" aria-current={item.id === id ? 'true' : undefined}
+              <button type="button" className="fjord-mail-row" data-item-id={item.id} aria-current={item.id === id ? 'true' : undefined}
                 onClick={() => openArticle(item.id)}>
                 <strong>{item.subject}</strong>
-                <span className="fjord-mail-metadata"><small>{item.sender || item.mailbox}</small>{item.created_at && <DateTime value={item.created_at} />}</span>
+                <span className="fjord-mail-metadata">
+                  <small>{item.sender || item.mailbox}</small>
+                  {item.created_at && <DateTime value={item.created_at} compact />}
+                </span>
               </button>
             </li>)}</ul>}
         </div>
@@ -102,7 +125,7 @@ export function Inbox({ id, people, openArticle, openTask, fail, request }: {
 }
 
 function Back({ onClick }: { onClick: () => void }) {
-  return <button type="button" className="secondary" onClick={onClick}><Icon name="back" />Назад</button>;
+  return <button type="button" className="secondary fjord-work-back" onClick={onClick}><Icon name="back" />Назад</button>;
 }
 
 function MailReader({ article, people, back, openTask, request, fail }: {
@@ -115,6 +138,8 @@ function MailReader({ article, people, back, openTask, request, fail }: {
   const [intent, setIntent] = useState<{ data: string; key: string }>();
   const heading = useRef<HTMLHeadingElement>(null);
   const form = useRef<HTMLFormElement>(null);
+  const replyAction = useRef<HTMLButtonElement>(null);
+  const assignAction = useRef<HTMLButtonElement>(null);
   const active = useRef(true);
 
   useEffect(() => {
@@ -158,9 +183,9 @@ function MailReader({ article, people, back, openTask, request, fail }: {
   return <article className="fjord-mail-reader" aria-label="Письмо">
     <header className="fjord-work-actions">
       <Back onClick={back} />
-      {article.canReply && <button type="button" disabled={sending} aria-expanded={mode === 'reply'}
+      {article.canReply && <button ref={replyAction} type="button" disabled={sending} aria-expanded={mode === 'reply'}
         onClick={() => setMode(mode === 'reply' ? undefined : 'reply')}>Ответить</button>}
-      {article.canAssign && <button type="button" className="secondary" disabled={sending} aria-expanded={mode === 'assign'}
+      {article.canAssign && <button ref={assignAction} type="button" className="secondary" disabled={sending} aria-expanded={mode === 'assign'}
         onClick={() => setMode(mode === 'assign' ? undefined : 'assign')}>Создать поручение</button>}
     </header>
     <div className="pane-scroll fjord-letter" tabIndex={0} role="region" aria-label="Содержимое письма">
@@ -171,13 +196,14 @@ function MailReader({ article, people, back, openTask, request, fail }: {
         {article.created_at && <><dt>Зарегистрировано</dt><dd><DateTime value={article.created_at} /></dd></>}
       </dl>}
       {status && <Feedback>{status}</Feedback>}
-      {mode && <form className="panel fjord-letter-form" ref={form} key={mode} onSubmit={event => void submit(event, mode)}>
+      {mode && <form className="fjord-letter-form" aria-labelledby="fjord-mail-form-heading" ref={form} key={mode}
+        onSubmit={event => void submit(event, mode)}>
         {mode === 'reply' ? <>
-          <h4>Ответ на тестовое письмо</h4>
+          <h4 id="fjord-mail-form-heading">Ответ на тестовое письмо</h4>
           <label>Текст ответа<textarea name="body" maxLength={4000} required disabled={sending} /></label>
           <label className="check"><input type="checkbox" name="confirmed" required disabled={sending} />Подтверждаю отправку в тестовый ящик</label>
         </> : <>
-          <h4>Новое поручение</h4>
+          <h4 id="fjord-mail-form-heading">Новое поручение</h4>
           <label>Исполнитель<Recipient people={people} /></label>
           <label>Инструкция<textarea name="instruction" maxLength={4000} required /></label>
           <label>Срок<input type="datetime-local" name="dueAt" required /></label>
@@ -190,7 +216,8 @@ function MailReader({ article, people, back, openTask, request, fail }: {
         <div className="fjord-actions">
           <button disabled={sending}>{mode === 'reply' ? 'Отправить ответ' : 'Назначить поручение'}</button>
           <button type="button" className="secondary" disabled={sending} onClick={() => {
-            setMode(undefined); heading.current?.focus();
+            setMode(undefined);
+            (mode === 'reply' ? replyAction : assignAction).current?.focus();
           }}>Отмена</button>
         </div>
       </form>}
@@ -224,24 +251,40 @@ export function Tasks({ id, user, people = [], openTask, notices, fail, request 
   const [query, setQuery] = useState('');
   const [overdue, setOverdue] = useState(false);
   const [latestFirst, setLatestFirst] = useState(false);
+  const list = useDetailReturn(id);
+  const taskScroll = useRef<HTMLDivElement>(null);
+  const selectionPosition = useRef<{ id: string; top: number } | undefined>(undefined);
   const now = Date.now();
+
+  useLayoutEffect(() => {
+    const scroll = taskScroll.current;
+    const position = selectionPosition.current;
+    if (!scroll || !position) return;
+    if ((!id || id === position.id) && scroll.clientHeight) {
+      const row = itemButton(scroll, position.id);
+      if (row) scroll.scrollTop += row.getBoundingClientRect().top - scroll.getBoundingClientRect().top - position.top;
+    }
+    if (id !== position.id) selectionPosition.current = undefined;
+  }, [id]);
 
   useEffect(() => {
     let active = true;
-    if (id) {
-      void request<Task>('/tasks/' + id).then(task => { if (active) setOpened({ id, task }); }).catch(error => {
-        if (active) { setOpened({ id }); fail(error); }
-      });
-    } else {
-      setOpened(undefined);
-      void request<Task[]>('/tasks').then(items => {
-        if (!active) return;
-        setTasks(items);
-        setScope(current => current ?? (items.some(task => task.assignee_id === user.id) ? 'mine' : 'all'));
-      }).catch(error => { if (active) { setTasks([]); fail(error); } });
-    }
+    void request<Task[]>('/tasks').then(items => {
+      if (!active) return;
+      setTasks(items);
+      setScope(current => current ?? (items.some(task => task.assignee_id === user.id) ? 'mine' : 'all'));
+    }).catch(error => { if (active) { setTasks([]); fail(error); } });
     return () => { active = false; };
-  }, [id, user.id, request, fail]);
+  }, [user.id, request, fail]);
+
+  useEffect(() => {
+    if (!id) { setOpened(undefined); return; }
+    let active = true;
+    void request<Task>('/tasks/' + id).then(task => { if (active) setOpened({ id, task }); }).catch(error => {
+      if (active) { setOpened({ id }); fail(error); }
+    });
+    return () => { active = false; };
+  }, [id, request, fail]);
 
   const names = new Map(people.map(person => [person.id, person.display_name]));
   names.set(user.id, user.display_name);
@@ -255,15 +298,24 @@ export function Tasks({ id, user, people = [], openTask, notices, fail, request 
   ).sort((left, right) => (Date.parse(left.due_at) - Date.parse(right.due_at)) * (latestFirst ? -1 : 1));
   const task = opened?.id === id ? opened.task : undefined;
 
-  return <section className="fjord-tasks">
+  function updateTask(value: Task) {
+    setOpened(current => current?.id === value.id ? { id: value.id, task: value } : current);
+    setTasks(items => items?.map(item => item.id === value.id ? { ...item, ...value } : item));
+  }
+
+  function selectTask(itemId: string, button: HTMLButtonElement) {
+    const scroll = taskScroll.current;
+    if (scroll) {
+      selectionPosition.current = {
+        id: itemId, top: button.getBoundingClientRect().top - scroll.getBoundingClientRect().top
+      };
+    }
+    openTask(itemId);
+  }
+
+  return <section className={`fjord-tasks${id ? ' fjord-tasks--detail' : ''}`}>
     <h2 className="sr-only">Поручения</h2>
-    {id ? <>
-      <div className="fjord-actions"><Back onClick={() => openTask()} /></div>
-      {opened?.id !== id ? <Feedback>Загрузка поручения…</Feedback> : task &&
-        <TaskDetails key={task.id} task={task} user={user} creator={creator(task)} assignee={assignee(task)}
-          status={taskState(task, now)} request={request} fail={fail}
-          update={value => setOpened(current => current?.id === value.id ? { id: value.id, task: value } : current)} />}
-    </> : <>
+    <section ref={list} className="fjord-task-main" aria-label="Список поручений">
       <div className="fjord-tabs" role="group" aria-label="Категории поручений">
         {scopes.map(item => <button type="button" className="secondary" key={item.id}
           aria-pressed={(scope ?? 'all') === item.id} onClick={() => setScope(item.id)}>{item.label}</button>)}
@@ -279,26 +331,40 @@ export function Tasks({ id, user, people = [], openTask, notices, fail, request 
           </select>
         </label>
       </div>
-      {!tasks ? <Feedback>Загрузка поручений…</Feedback> : !filtered?.length ?
-        <Feedback tone="empty">{tasks.length ? 'Поручения по выбранным параметрам не найдены.' : 'Нет доступных поручений.'}</Feedback> :
-        <section className="panel fjord-task-list" aria-label="Список поручений">
-          <div className="fjord-task-grid fjord-task-list-head" aria-hidden="true">
-            <span>Поручение</span><span>Статус</span><span>Кто поручил</span><span>Кому поручено</span><span>Срок</span>
-          </div>
-          <ul>{filtered.map(item => <li key={item.id}>
-            <button type="button" className="fjord-task-grid fjord-task-row" onClick={() => openTask(item.id)}>
-              <span className="fjord-task-title"><strong>{item.instruction}</strong>
-                {notices.some(notice => notice.task_id === item.id) && <small>Вам назначено</small>}
-              </span>
-              <TaskBadge status={taskState(item, now)} />
-              <span className="fjord-task-person"><small>Кто поручил</small>{creator(item) || 'Имя недоступно'}</span>
-              <span className="fjord-task-person"><small>Кому поручено</small>{assignee(item) || 'Имя недоступно'}</span>
-              <span className="fjord-task-deadline"><small>Срок</small><DateTime value={item.due_at} /></span>
-            </button>
-          </li>)}</ul>
-          <p className="fjord-task-list-total">Всего в списке: {filtered.length}</p>
-        </section>}
-    </>}
+      <div ref={taskScroll} className="panel pane-scroll fjord-task-list">
+        {!tasks ? <Feedback>Загрузка поручений…</Feedback> : !filtered?.length ?
+          <Feedback tone="empty">{tasks.length ? 'Поручения по выбранным параметрам не найдены.' : 'Нет доступных поручений.'}</Feedback> : <>
+            <div className="fjord-task-grid fjord-task-list-head" aria-hidden="true">
+              <span>Поручение</span><span>Статус</span><span>Кто поручил</span><span>Кому поручено</span><span>Срок</span>
+            </div>
+            <ul>{filtered.map(item => <li key={item.id}>
+              <button type="button" className="fjord-task-grid fjord-task-row" data-item-id={item.id}
+                aria-current={item.id === id ? 'true' : undefined} onClick={event => selectTask(item.id, event.currentTarget)}>
+                <span className="fjord-task-title"><strong>{item.instruction}</strong>
+                  {notices.some(notice => notice.task_id === item.id) && <small>Вам назначено</small>}
+                </span>
+                <TaskBadge status={taskState(item, now)} />
+                <span className="fjord-task-person"><small>Кто поручил</small>{creator(item) || 'Имя недоступно'}</span>
+                <span className="fjord-task-person"><small>Кому поручено</small>{assignee(item) || 'Имя недоступно'}</span>
+                <span className="fjord-task-deadline"><small>Срок</small><DateTime value={item.due_at} /></span>
+              </button>
+            </li>)}</ul>
+            <p className="fjord-task-list-total">Всего в списке: {filtered.length}</p>
+          </>}
+      </div>
+    </section>
+    {id && <article className="panel fjord-task-detail" aria-label="Поручение">
+      <div className="fjord-work-actions fjord-task-detail-actions">
+        <Back onClick={() => openTask()} />
+        <button type="button" className="secondary icon-button fjord-task-close" aria-label="Закрыть поручение"
+          title="Закрыть поручение" onClick={() => openTask()}><Icon name="close" /></button>
+      </div>
+      <div className="pane-scroll fjord-task-detail-body" key={id}>
+        {opened?.id !== id ? <Feedback>Загрузка поручения…</Feedback> : task &&
+          <TaskDetails task={task} user={user} creator={creator(task)} assignee={assignee(task)}
+            status={taskState(task, now)} request={request} fail={fail} update={updateTask} />}
+      </div>
+    </article>}
   </section>;
 }
 
@@ -314,6 +380,9 @@ function TaskDetails({ task, user, creator, assignee, status, request, fail, upd
 }) {
   const [showMaterials, setShowMaterials] = useState(false);
   const [sending, setSending] = useState(false);
+  const heading = useRef<HTMLHeadingElement>(null);
+
+  useEffect(() => { heading.current?.focus({ preventScroll: true }); }, []);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -327,9 +396,9 @@ function TaskDetails({ task, user, creator, assignee, status, request, fail, upd
     finally { setSending(false); }
   }
 
-  return <article className="panel fjord-task-details">
+  return <>
     <TaskBadge status={status} />
-    <h3 className="content">{task.instruction}</h3>
+    <h3 ref={heading} tabIndex={-1} className="content">{task.instruction}</h3>
     <dl className="fjord-facts">
       <dt>Кто поручил</dt><dd>{creator || 'Имя недоступно'}</dd>
       <dt>Кому поручено</dt><dd>{assignee || 'Имя недоступно'}</dd>
@@ -349,7 +418,7 @@ function TaskDetails({ task, user, creator, assignee, status, request, fail, upd
       <label>Результат<textarea name="result" maxLength={4000} required disabled={sending} /></label>
       <button disabled={sending}>Представить результат</button>
     </form>}
-  </article>;
+  </>;
 }
 
 function TaskMaterials({ id, request, fail }: { id: string; request: Request; fail: (error: unknown) => void }) {

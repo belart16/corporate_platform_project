@@ -5,7 +5,9 @@ const icons = {
   chat: 'M5.2 16.4A8 8 0 1 1 8 19l-4 1 1.2-3.6ZM8.5 10h7m-7 3.5h5',
   mail: 'M4 6h16a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1Zm0 1 8 6 8-6',
   tasks: 'M9 5H5v15h14V5h-4M9 4h6v4H9zM8 14l2 2 5-5',
+  person: 'M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2m12-13a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z',
   people: 'M16 20v-2a4 4 0 0 0-4-4H7a4 4 0 0 0-4 4v2m13-7a4 4 0 0 1 5 4v3M13 7a3 3 0 1 1-6 0 3 3 0 0 1 6 0Zm4-3a3 3 0 0 1 0 6',
+  settings: 'm10 3-.8 2.4-2 .9-2.3-.9-2 3.4 1.8 1.8v2.8l-1.8 1.8 2 3.4 2.3-.9 2 .9L10 21h4l.8-2.4 2-.9 2.3.9 2-3.4-1.8-1.8v-2.8l1.8-1.8-2-3.4-2.3.9-2-.9L14 3h-4Zm5 9a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z',
   shield: 'M12 3 4 6v5c0 5 3 8 8 10 5-2 8-5 8-10V6l-8-3Zm-3 9 2 2 4-4',
   bell: 'M18 9a6 6 0 0 0-12 0c0 7-2 7-2 9h16c0-2-2-2-2-9Zm-8 12h4',
   exit: 'M10 4H4v16h6m-1-8h11m-4-4 4 4-4 4',
@@ -16,6 +18,8 @@ const icons = {
   plus: 'M12 5v14M5 12h14',
   send: 'm3 11 17-7-6 16-3.5-6.5L3 11Zm7.5 2.5L20 4',
   search: 'M15 15l4.5 4.5M17 11a6 6 0 1 1-12 0 6 6 0 0 1 12 0Z',
+  pin: 'm15 4 5 5-4 3v3l-2 2-3-3-5 5m5-5-3-3 2-2h3l2-5Z',
+  lock: 'M6 10h12a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1Zm2 0V7a4 4 0 0 1 8 0v3m-4 4v2',
 };
 
 export function Icon({ name }: { name: keyof typeof icons }) {
@@ -43,8 +47,8 @@ export function Feedback({ children, tone = 'info' }: { children: ReactNode; ton
   return <p className={`feedback feedback--${tone}`} role={tone === 'error' ? 'alert' : 'status'}>{children}</p>;
 }
 
-export function Dialog({ title, children, close, drawer = false }: {
-  title: string; children: ReactNode; close: () => void; drawer?: boolean;
+export function Dialog({ id, title, children, close, drawer = false }: {
+  id?: string; title: string; children: ReactNode; close: () => void; drawer?: boolean;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   useLayoutEffect(() => {
@@ -53,10 +57,15 @@ export function Dialog({ title, children, close, drawer = false }: {
     return () => { if (dialog?.open) dialog.close(); };
   }, []);
 
-  return <dialog ref={ref} className={drawer ? 'dialog drawer' : 'dialog'} aria-label={title} onCancel={event => {
+  return <dialog id={id} ref={ref} className={drawer ? 'dialog drawer' : 'dialog'} aria-label={title} onCancel={event => {
     event.preventDefault();
     close();
-  }}>
+  }} onClick={drawer ? event => {
+    if (event.target !== event.currentTarget) return;
+    const bounds = event.currentTarget.getBoundingClientRect();
+    if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top ||
+      event.clientY > bounds.bottom) close();
+  } : undefined}>
     <header className="dialog-header"><h2>{title}</h2>
       <button className="secondary icon-button" type="button" aria-label="Закрыть" onClick={close}><Icon name="close" /></button>
     </header>

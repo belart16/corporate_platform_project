@@ -1,10 +1,19 @@
 import { useEffect, useRef, useState } from 'react';
 
 export type Conversation = { key: string; participants: string[]; other_participants: string[] };
-export type Message = { id: number; sender: string; content: string; topic: string; channel_id: number | null;
+export type Message = { id: number; sender_id: number; sender: string; content: string; topic: string; channel_id: number | null;
   is_own: boolean; timestamp: number | null; unread: boolean; files: number[];
   file_names?: string[]; conversation: Conversation | null };
 export type Request = <T>(path: string, method?: string, data?: unknown, key?: string) => Promise<T>;
+
+export const timeLabel = new Intl.DateTimeFormat('ru-RU', { hour: '2-digit', minute: '2-digit' });
+export const dayLabel = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'long', year: 'numeric' });
+
+export function messageDate({ timestamp }: Message) {
+  if (timestamp == null) return;
+  const date = new Date(timestamp * 1000);
+  if (!Number.isNaN(date.getTime())) return date;
+}
 
 export function merge(left: Message[], right: Message[]) {
   return [...new Map([...left, ...right].map(message => [message.id, message])).values()].sort((a, b) => a.id - b.id);
@@ -30,7 +39,9 @@ export function useMessagePage(url: string | undefined, request: Request, fail: 
     setBusy(true);
     void request<Message[]>(url).then(items => {
       if (version === revision.current) {
-        setPage({ url, access, items, oldest: !items.length });
+        setPage(previous => previous?.url === url && previous.access === access
+          ? { ...previous, items: merge(previous.items, items) }
+          : { url, access, items, oldest: !items.length });
       }
     }).catch(error => {
       if (version === revision.current) { setPage(undefined); fail(error); }
@@ -41,7 +52,7 @@ export function useMessagePage(url: string | undefined, request: Request, fail: 
   const current = page?.url === url && page?.access === access ? page : undefined;
   const items = current?.items ?? empty;
   async function older() {
-    if (!url || !items.length || busy || offline) return;
+    if (!url || !items.length || busy || offline) return false;
     const version = revision.current;
     const query = new URL(url, location.origin);
     query.searchParams.delete('around');
@@ -49,10 +60,14 @@ export function useMessagePage(url: string | undefined, request: Request, fail: 
     setBusy(true);
     try {
       const previous = await request<Message[]>(query.pathname + query.search);
-      if (version === revision.current) setPage({ url, access, items: merge(previous, items), oldest: !previous.length });
+      if (version === revision.current) {
+        setPage({ url, access, items: merge(previous, items), oldest: !previous.length });
+        return Boolean(previous.length);
+      }
     } catch (error) {
       if (version === revision.current) fail(error);
     } finally { if (version === revision.current) setBusy(false); }
+    return false;
   }
-  return { items, busy, older, hasOlder: Boolean(!offline && items.length && !current?.oldest) };
+  return { items, busy, older, loaded: Boolean(current), hasOlder: Boolean(!offline && items.length && !current?.oldest) };
 }

@@ -4,7 +4,7 @@ import { Staff } from './staff';
 import { Permissions } from './permissions';
 import { Chats } from './chats';
 import { Inbox, Tasks } from './work-items';
-import { Avatar, Badge, BrandMark, Dialog, Feedback, Icon } from './ui';
+import { Avatar, BrandMark, Dialog, Feedback, Icon } from './ui';
 import './style.css';
 
 type Person = { id: string; display_name: string };
@@ -14,9 +14,13 @@ type Notice = { task_id: string };
 const modules = ['Чаты', 'Входящая почта', 'Поручения', 'Сотрудники'] as const;
 const moduleIcons = { 'Чаты': 'chat', 'Входящая почта': 'mail', 'Поручения': 'tasks',
   'Сотрудники': 'people' } as const;
-type Section = typeof modules[number] | 'Профиль';
+type Section = typeof modules[number] | 'Профиль' | 'Настройки';
+const settingsTabs = { personal: 'Личные', people: 'Учётные записи', departments: 'Подразделения' } as const;
+type SettingsTab = keyof typeof settingsTabs;
 
 const api = '/api/v1';
+const narrowNavigation = '(width <= 60rem)';
+const navigationPreference = 'platform:navigation';
 
 class RequestError extends Error {
   constructor(readonly status: number, message: string) { super(message); }
@@ -102,15 +106,22 @@ function Workspace({ user, endSession }: { user: Profile; endSession: (message?:
   const [error, setError] = useState('');
   const [signingOut, setSigningOut] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
-  const [compact, setCompact] = useState(false);
+  const [isMobile, setIsMobile] = useState(() => matchMedia(narrowNavigation).matches);
+  const [expanded, setExpanded] = useState(() => {
+    try { return localStorage.getItem(navigationPreference) === 'expanded'; }
+    catch { return false; }
+  });
+  const [previewDismissed, setPreviewDismissed] = useState(false);
   const [section, setSection] = useState<Section>('Чаты');
-  const [directoryTab, setDirectoryTab] = useState(user.can_manage_staff ? 'staff' : 'permissions');
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>('personal');
   const [people, setPeople] = useState<ChatPerson[]>([]);
   const [notices, setNotices] = useState<Notice[]>([]);
-  const [canManagePermissions, setCanManagePermissions] = useState(user.can_manage_permissions);
+  const [profile, setProfile] = useState(user);
   const [articleId, setArticleId] = useState(() => new URLSearchParams(location.search).get('article'));
   const [taskId, setTaskId] = useState(() => new URLSearchParams(location.search).get('task'));
-  const directoryAvailable = user.can_manage_staff || canManagePermissions;
+  const sidebar = useRef<HTMLElement>(null);
+  const accountPanel = useRef<HTMLDivElement>(null);
+  const main = useRef<HTMLElement>(null);
 
   const fail = useCallback((error: unknown) => {
     if (error instanceof RequestError && error.status === 401) {
@@ -121,28 +132,64 @@ function Workspace({ user, endSession }: { user: Profile; endSession: (message?:
   }, [endSession]);
 
   useEffect(() => {
-    request<ChatPerson[]>('/people').then(setPeople).catch(fail);
-    const refresh = () => {
-      void request<Notice[]>('/notifications').then(setNotices).catch(fail);
-      void request<Profile>('/me').then(profile => setCanManagePermissions(profile.can_manage_permissions)).catch(fail);
-    };
+    let active = true;
+    let timer: ReturnType<typeof setTimeout>;
+    const report = (error: unknown) => { if (active) fail(error); };
+    void request<ChatPerson[]>('/people').then(setPeople).catch(report);
+    async function refresh() {
+      await Promise.all([
+        request<Notice[]>('/notifications').then(value => { if (active) setNotices(value); }).catch(report),
+        request<Profile>('/me').then(value => { if (active) setProfile(value); }).catch(report)
+      ]);
+      if (active) timer = setTimeout(refresh, 3000);
+    }
     void refresh();
-    const timer = setInterval(refresh, 3000);
-    return () => clearInterval(timer);
-  }, [user]);
+    return () => { active = false; clearTimeout(timer); };
+  }, [fail]);
 
   useEffect(() => {
-    if (!menuOpen) return;
-    const desktop = matchMedia('(min-width: 48rem)');
-    const closeOnDesktop = () => { if (desktop.matches) setMenuOpen(false); };
-    desktop.addEventListener('change', closeOnDesktop);
-    return () => desktop.removeEventListener('change', closeOnDesktop);
-  }, [menuOpen]);
+    const mobile = matchMedia(narrowNavigation);
+    function resize() {
+      setIsMobile(mobile.matches);
+      setMenuOpen(false);
+      setPreviewDismissed(false);
+    }
+    mobile.addEventListener('change', resize);
+    return () => mobile.removeEventListener('change', resize);
+  }, []);
 
   useEffect(() => {
-    if (!directoryAvailable && section === 'Сотрудники') setSection('Чаты');
-    if (!canManagePermissions && user.can_manage_staff) setDirectoryTab('staff');
-  }, [directoryAvailable, canManagePermissions, section, user.can_manage_staff]);
+    if (expanded || isMobile) return;
+    function dismissPreview(event: KeyboardEvent) {
+      if (event.key === 'Escape' && sidebar.current?.matches(':hover, :focus-within') &&
+        !document.querySelector(':popover-open, dialog[open]')) setPreviewDismissed(true);
+    }
+    document.addEventListener('keydown', dismissPreview);
+    return () => document.removeEventListener('keydown', dismissPreview);
+  }, [expanded, isMobile]);
+
+  const sectionAvailable = section !== 'Сотрудники' || profile.can_manage_permissions;
+  useEffect(() => {
+    if (sectionAvailable) return;
+    setSection('Чаты');
+    setError('');
+    main.current?.focus();
+  }, [sectionAvailable]);
+
+  function changeNavigation(next: boolean) {
+    setPreviewDismissed(false);
+    setExpanded(next);
+    try { localStorage.setItem(navigationPreference, next ? 'expanded' : 'compact'); }
+    catch { /* The preference still applies to the open workspace. */ }
+  }
+
+  function toggleMenu() {
+    if (isMobile) {
+      setMenuOpen(true);
+      return;
+    }
+    changeNavigation(!expanded);
+  }
 
   async function logOut() {
     setSigningOut(true);
@@ -165,69 +212,90 @@ function Workspace({ user, endSession }: { user: Profile; endSession: (message?:
     history.replaceState(null, '', query);
   }
 
-  const availableSection = section === 'Сотрудники' && !directoryAvailable ? 'Чаты' : section;
+  const availableSection = sectionAvailable ? section : 'Чаты';
   const activeSection = taskId ? 'Поручения' : articleId ? 'Входящая почта' : availableSection;
-  const split = activeSection === 'Чаты' || activeSection === 'Входящая почта';
-  const showRights = canManagePermissions && (!user.can_manage_staff || directoryTab === 'permissions');
+  const activeSettingsTab = profile.can_manage_staff ? settingsTab : 'personal';
+  const split = activeSection === 'Чаты' || activeSection === 'Входящая почта' || activeSection === 'Поручения';
   const recipients = people.filter(person => person.id !== user.id);
-  const navigation = <nav className="navigation" aria-label="Разделы">
-      {modules.filter(label => label !== 'Сотрудники' || directoryAvailable).map(label =>
-        <button className="nav-link" type="button" key={label} aria-current={label === activeSection ? 'page' : undefined}
-          aria-label={label} title={label}
-          onClick={() => open(label)}><Icon name={moduleIcons[label]} /><span>{label}</span></button>)}
-      {notices.length > 0 && <button className="nav-link nav-notice" type="button" aria-label="Открыть последнее уведомление"
-        title="Открыть последнее уведомление"
-        aria-description={`Доступно уведомлений: ${notices.length}`}
-        onClick={() => open('Поручения', notices[0].task_id)}>
-        <Icon name="bell" /><span>Уведомления</span><Badge tone="info">{notices.length}</Badge>
-      </button>}
-    </nav>;
-  const account = <div className="account">
-    <button type="button" className="account-profile" aria-label="Профиль" title={user.display_name}
-      aria-current={activeSection === 'Профиль' ? 'page' : undefined} onClick={() => open('Профиль')}>
-      <Avatar name={user.display_name} /><span className="account-name"><strong>{user.display_name}</strong><small>Профиль</small></span>
-    </button>
-    <button type="button" className="secondary icon-button" aria-label={signingOut ? 'Выход…' : 'Выйти'}
-      title="Выйти" disabled={signingOut} onClick={logOut}><Icon name="exit" /></button>
-  </div>;
-  return <div className={`workspace${compact ? ' workspace--compact' : ''}`}>
+  const menuLabel = isMobile ? 'Открыть меню' : expanded ? 'Свернуть меню' : 'Развернуть меню';
+  const navigation = <nav className="navigation" aria-label="Разделы" id="workspace-navigation">
+    {modules.filter(module => module !== 'Сотрудники' || profile.can_manage_permissions).map(module => {
+      const label = module === 'Входящая почта' ? 'Почта' : module;
+      return <button className="nav-link" type="button" key={module} aria-current={module === activeSection ? 'page' : undefined}
+        aria-label={label} onClick={() => open(module)}><Icon name={moduleIcons[module]} /><span>{label}</span></button>;
+    })}
+  </nav>;
+
+  function openAccountSection(section: 'Профиль' | 'Настройки') {
+    accountPanel.current?.hidePopover();
+    open(section);
+    main.current?.focus({ preventScroll: true });
+  }
+
+  return <div className={`workspace${expanded ? ' workspace--expanded' : ''}`}>
     <a className="skip-link" href="#main">К содержанию</a>
-    <aside className="sidebar">
-      <div className="brand"><BrandMark /><h1>Корпоративная платформа</h1></div>
-      {navigation}
-      <div className="sidebar-foot">
-        <button className="nav-link sidebar-toggle" type="button" title={compact ? 'Развернуть меню' : 'Свернуть меню'}
-          aria-label={compact ? 'Развернуть меню' : 'Свернуть меню'} aria-expanded={!compact}
-          onClick={() => setCompact(value => !value)}>
-          <Icon name="back" /><span>{compact ? 'Развернуть меню' : 'Свернуть меню'}</span>
-        </button>
-        {account}
+    <header className="topbar">
+      <button className="icon-button" type="button" aria-label={menuLabel} title={menuLabel}
+        aria-expanded={isMobile ? menuOpen : expanded} aria-haspopup={isMobile ? 'dialog' : undefined}
+        aria-controls={isMobile ? menuOpen ? 'mobile-navigation' : undefined : 'workspace-navigation'}
+        onClick={toggleMenu}><Icon name="menu" /></button>
+      <span className="workspace-name">Рабочее пространство</span>
+      <div className="topbar-actions">
+        {notices.length > 0 && <button className="icon-button notice-button" type="button"
+          aria-label="Открыть последнее уведомление" title="Открыть последнее уведомление"
+          aria-description={`Доступно уведомлений: ${notices.length}`}
+          onClick={() => open('Поручения', notices[0].task_id)}>
+          <Icon name="bell" /><span className="topbar-count" aria-hidden="true">{notices.length}</span>
+        </button>}
+        <button className="icon-button" type="button" popoverTarget="account-panel"
+          aria-label="Меню профиля" title="Меню профиля"><Avatar name={profile.display_name} /></button>
       </div>
-    </aside>
-    <header className="mobile-header">
-      <button className="secondary icon-button" type="button" aria-label="Открыть меню" aria-haspopup="dialog"
-        aria-expanded={menuOpen} onClick={() => setMenuOpen(true)}><Icon name="menu" /></button>
-      <BrandMark />
-      {account}
+      <div className="account-panel" id="account-panel" ref={accountPanel} popover="auto"
+        role="group" aria-label="Учётная запись">
+        <div className="account-summary"><Avatar name={profile.display_name} /><strong>{profile.display_name}</strong></div>
+        <div className="account-links">
+          <button type="button" className="nav-link" onClick={() => openAccountSection('Профиль')}>
+            <Icon name="person" />Мой профиль
+          </button>
+          <button type="button" className="nav-link" onClick={() => openAccountSection('Настройки')}>
+            <Icon name="settings" />Настройки
+          </button>
+          <button type="button" className="nav-link" disabled={signingOut} onClick={logOut}>
+            <Icon name="exit" />{signingOut ? 'Выход…' : 'Выйти'}
+          </button>
+        </div>
+      </div>
     </header>
-    {menuOpen && <Dialog title="Разделы платформы" close={() => setMenuOpen(false)} drawer>{navigation}</Dialog>}
-    <main className={`workspace-main${split ? ' workspace-main--split' : ''}`} id="main" tabIndex={-1}>
+    {!isMobile && <aside className={`sidebar${previewDismissed ? ' sidebar--preview-dismissed' : ''}`} ref={sidebar}
+      onPointerLeave={() => setPreviewDismissed(false)} onBlur={event => {
+        if (!event.currentTarget.contains(event.relatedTarget)) setPreviewDismissed(false);
+      }}>{navigation}</aside>}
+    {isMobile && menuOpen && <Dialog id="mobile-navigation" title="Разделы платформы"
+      close={() => setMenuOpen(false)} drawer>{navigation}</Dialog>}
+    <main className={`workspace-main${split ? ' workspace-main--split' : ''}`} id="main" tabIndex={-1} ref={main}>
     {error && <Feedback tone="error">{error}</Feedback>}
-    {activeSection === 'Сотрудники' && directoryAvailable && <>
-      {user.can_manage_staff && canManagePermissions && <div className="directory-tabs" role="group" aria-label="Управление сотрудниками">
-        <button type="button" className="secondary" aria-pressed={!showRights} onClick={() => setDirectoryTab('staff')}>Справочники</button>
-        <button type="button" className="secondary" aria-pressed={showRights} onClick={() => setDirectoryTab('permissions')}>Права доступа</button>
+    {activeSection === 'Сотрудники' && <Permissions request={request} fail={fail} />}
+    {activeSection === 'Настройки' && <section aria-labelledby="settings-title">
+      <h2 id="settings-title">Настройки</h2>
+      {profile.can_manage_staff && <div className="staff-actions settings-tabs" role="group" aria-label="Разделы настроек">
+        {(Object.keys(settingsTabs) as SettingsTab[]).map(tab => <button key={tab} type="button"
+          className="secondary" aria-pressed={tab === activeSettingsTab} onClick={() => {
+            setSettingsTab(tab);
+            setError('');
+          }}>{settingsTabs[tab]}</button>)}
       </div>}
-      {showRights ? <Permissions request={request} fail={fail} /> :
-        <Staff request={request} fail={fail} clearError={() => setError('')} />}
-    </>}
+      {activeSettingsTab === 'personal' ? <div className="profile panel">
+        <label className="check"><input type="checkbox" checked={expanded}
+          onChange={event => changeNavigation(event.currentTarget.checked)} />Закрепить меню на широком экране</label>
+      </div> : <Staff key={activeSettingsTab} view={activeSettingsTab} request={request} fail={fail} clearError={() => setError('')} />}
+    </section>}
     {activeSection === 'Профиль' && <section className="profile" aria-labelledby="profile-title">
       <h2 id="profile-title">Профиль</h2>
       <dl className="profile-details panel">
-        <div><dt>Имя</dt><dd>{user.display_name}</dd></div>
-        <div><dt>Учётная запись</dt><dd>{user.email}</dd></div>
-        <div><dt>Сессия действует до</dt><dd><time dateTime={user.session_expires_at}>
-          {new Date(user.session_expires_at).toLocaleString('ru-RU', { dateStyle: 'long', timeStyle: 'short' })}
+        <div><dt>Имя</dt><dd>{profile.display_name}</dd></div>
+        <div><dt>Учётная запись</dt><dd>{profile.email}</dd></div>
+        <div><dt>Сессия действует до</dt><dd><time dateTime={profile.session_expires_at}>
+          {new Date(profile.session_expires_at).toLocaleString('ru-RU', { dateStyle: 'long', timeStyle: 'short' })}
         </time></dd></div>
       </dl>
     </section>}

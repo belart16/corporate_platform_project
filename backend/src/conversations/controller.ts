@@ -9,8 +9,8 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { currentUser, requireTechnician } from '../auth/session.js';
 import { db, transaction } from '../db.js';
 import { chatAttachmentLimit, downloadChatFile, fields, numberId, text, uuid } from '../http.js';
-import { directRecipients, fileFor, history, individual, messageView, requireSubscription,
-  subscriptions, visibleMessage, zulip } from '../integrations/zulip/client.js';
+import { addReadFlag, chatUnread, directRecipients, fileFor, history, individual, messageView, readChatMessages,
+  recentChats, requireSubscription, subscriptions, visibleMessage, zulip } from '../integrations/zulip/client.js';
 import { sendMessage } from './send.js';
 import { chatAttachmentCount, ChatUploadGuard, uploadPayload, type ChatAttachment } from './attachment.js';
 import { chatAttachmentStorage } from './attachment-storage.js';
@@ -40,6 +40,31 @@ export class ConversationsController {
     const channels = await subscriptions(await individual(user.id));
     await currentUser(request);
     return channels.map(({ stream_id, name, invite_only }) => ({ id: stream_id, name, private: invite_only }));
+  }
+
+  @Get('chat/recent')
+  async recent(@Req() request: IncomingMessage) {
+    const messages = await recentChats(await individual((await currentUser(request)).id));
+    await currentUser(request);
+    return messages;
+  }
+
+  @Get('chat/unread')
+  async unread(@Req() request: IncomingMessage) {
+    const counts = await chatUnread(await individual((await currentUser(request)).id));
+    await currentUser(request);
+    return counts;
+  }
+
+  @Post('chat/read')
+  async readVisible(@Req() request: IncomingMessage, @Body() input: unknown) {
+    const user = await currentUser(request);
+    const { ids } = fields(input, ['ids']);
+    if (!Array.isArray(ids) || !ids.length || ids.length > 100 || ids.some(id => typeof id !== 'number')) {
+      throw new BadRequestException('Укажите от одного до 100 идентификаторов сообщений');
+    }
+    await readChatMessages(await individual(user.id), [...new Set(ids.map(numberId))], () => currentUser(request));
+    return { status: 'ok' };
   }
 
   @Get('channels/:id/topics')
@@ -99,9 +124,7 @@ export class ConversationsController {
     const credential = await individual((await currentUser(request)).id);
     await visibleMessage(id, credential);
     await currentUser(request);
-    await zulip('messages/flags', credential, { method: 'POST',
-      body: new URLSearchParams({ messages: JSON.stringify([id]), op: 'add', flag: 'read' })
-    });
+    await addReadFlag(credential, [id]);
     return { status: 'ok' };
   }
 

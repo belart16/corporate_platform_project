@@ -2,15 +2,22 @@ import { expect, test, type Browser, type Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { setTimeout as delay } from 'node:timers/promises';
 import { parseEnv } from 'node:util';
 
 const local = () => parseEnv(readFileSync('.env.integration', 'utf8'));
 
 async function login(browser: Browser, letter: 'A' | 'B' | 'C', origin: string) {
   const context = await browser.newContext({ baseURL: origin, extraHTTPHeaders: { Origin: origin } });
-  const response = await context.request.post('/api/v1/auth/login', {
+  const credentials = {
     data: { email: `person-${letter.toLowerCase()}@example.test`, password: local()[`E00_PERSON_${letter}_PASSWORD`] }
-  });
+  };
+  let response = await context.request.post('/api/v1/auth/login', credentials);
+  if (response.status() === 429) {
+    await response.dispose();
+    await delay(60_000);
+    response = await context.request.post('/api/v1/auth/login', credentials);
+  }
   expect(response.status()).toBe(201);
   return { context, id: (await response.json()).id, api: context.request };
 }
@@ -32,6 +39,7 @@ test('EN-002 вход через форму по обоим локальным �
       expect((await loginResponse).status()).toBe(201);
       const profile = await page.request.get(site.origin + '/api/v1/me');
       expect(await profile.json()).toMatchObject({ email: 'person-a@example.test', display_name: 'Назначающий' });
+      await page.getByRole('button', { name: 'Меню профиля' }).click();
       await page.getByRole('button', { name: 'Выйти', exact: true }).click();
       await expect(page.getByRole('button', { name: 'Войти', exact: true })).toBeVisible();
     } finally {
@@ -251,18 +259,14 @@ async function replayMessageIds(page: Page, cursor: number, lastMessage: number)
 }
 
 test('EN-002 / US-004 / US-005 чат использует отдельные личности Zulip', async ({ browser, baseURL }) => {
+  test.setTimeout(180_000);
   const a = await login(browser, 'A', baseURL!);
   const b = await login(browser, 'B', baseURL!);
   const c = await login(browser, 'C', baseURL!);
   const bPage = await b.context.newPage();
   await bPage.goto('/');
   await expect(bPage.getByRole('heading', { name: 'Чаты' })).toBeAttached();
-  // The cursor is emitted when Zulip has accepted the event-queue registration.
-  await bPage.evaluate(() => new Promise<void>((resolve, reject) => {
-    const stream = new EventSource('/api/v1/events');
-    stream.addEventListener('cursor', () => { stream.close(); resolve(); });
-    stream.addEventListener('error', () => { stream.close(); reject(new Error('SSE недоступен')); });
-  }));
+  await expect(bPage.getByText(/Подключаемся к чату|Восстанавливаем соединение/)).toHaveCount(0);
   const body = 'Синтетический уникальный чат ' + randomUUID().replaceAll('-', '');
   const response = await a.api.post('/api/v1/messages', { data: { recipientId: b.id, content: body } });
   expect(response.status()).toBe(201);
@@ -273,6 +277,9 @@ test('EN-002 / US-004 / US-005 чат использует отдельные л
   const message = await received.json();
   expect(message.content).toBe(body);
   expect(message.sender).toBe('Назначающий');
+  const personal = bPage.getByRole('button', { name: 'Личная беседа: Назначающий', exact: true });
+  await expect(personal).toContainText(body);
+  await personal.click();
   await expect(bPage.getByText(body, { exact: true })).toBeVisible();
   expect((await c.api.get(path)).status()).toBe(404);
   expect(await (await c.api.get('/api/v1/messages?q=' + encodeURIComponent(body))).json()).toEqual([]);
@@ -321,8 +328,11 @@ test('EN-002 / US-004 / US-005 чат использует отдельные л
     const sent = aPage.waitForResponse(response => response.url().endsWith('/api/v1/messages') && response.request().method() === 'POST');
     await aPage.getByRole('button', { name: 'Отправить сообщение' }).click();
     const result = await sent;
-    expect(result.status()).toBe(201);
+    expect(result.status(), result.ok() ? undefined : await result.text()).toBe(201);
     const { id: groupMessage } = await result.json();
+    const option = bPage.getByRole('button', { name: /^Группа: (?:Директор, Назначающий|Назначающий, Директор)$/ });
+    await expect(option).toContainText(text);
+    await option.click();
     await expect(bPage.getByText(text, { exact: true })).toBeVisible();
     expect((await c.api.get(`/api/v1/messages/${groupMessage}`)).status()).toBe(404);
     expect((await c.api.get(`/api/v1/messages?conversation=${groupMessage}`)).status()).toBe(404);
@@ -333,7 +343,7 @@ test('EN-002 / US-004 / US-005 чат использует отдельные л
       conversation: expect.objectContaining({ participants: expect.arrayContaining(['Назначающий', 'Исполнитель', 'Директор']) })
     })]));
     await bPage.setViewportSize({ width: 390, height: 844 });
-    const option = bPage.getByRole('button', { name: /^Группа: .*Директор/ }).first();
+    await bPage.getByRole('button', { name: 'Назад к списку чатов' }).click();
     await expect(option).toBeVisible();
     await option.click();
     await expect(bPage.getByText(text, { exact: true })).toBeVisible();
@@ -347,11 +357,25 @@ test('EN-002 / US-004 / US-005 чат использует отдельные л
     expect(await (await b.api.post('/api/v1/messages', { headers, data })).json()).toEqual(await sentReply.json());
     expect((await b.api.post('/api/v1/messages', { headers, data: { ...data, content: 'Иной текст' } })).status()).toBe(409);
     await expect(aPage.getByText(reply, { exact: true })).toBeVisible();
+    await bPage.getByRole('button', { name: 'Меню профиля' }).click();
     await bPage.getByRole('button', { name: 'Выйти', exact: true }).click();
     await bPage.getByLabel('Тестовая почта').fill('person-b@example.test');
     await bPage.getByLabel('Пароль').fill(local().E00_PERSON_B_PASSWORD);
-    await bPage.getByRole('button', { name: 'Войти', exact: true }).click();
-    await bPage.getByRole('button', { name: 'Все сообщения', exact: true }).click();
+    const formLogin = () => Promise.all([
+      bPage.waitForResponse(item => item.url().endsWith('/api/v1/auth/login') && item.request().method() === 'POST'),
+      bPage.getByRole('button', { name: 'Войти', exact: true }).click()
+    ]).then(([item]) => item.status());
+    let loginStatus = await formLogin();
+    if (loginStatus === 429) {
+      await delay(60_000);
+      loginStatus = await formLogin();
+    }
+    expect(loginStatus).toBe(201);
+    const back = bPage.getByRole('button', { name: 'Назад к списку чатов', exact: true });
+    await expect(back).toBeVisible();
+    await back.click();
+    await bPage.getByRole('button', { name: 'Группы', exact: true }).click();
+    await option.click();
     await expect(bPage.getByText(text, { exact: true })).toBeVisible();
     await expect(bPage.getByText(reply, { exact: true })).toHaveCount(1);
     expect((await a.api.post('/api/v1/messages', {

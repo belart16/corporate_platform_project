@@ -1,5 +1,6 @@
 import { BadRequestException, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { createHmac } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import type { PoolClient } from 'pg';
 import { unseal, seal } from '../../auth/crypto.js';
 import { db, transaction } from '../../db.js';
@@ -8,23 +9,35 @@ import { chatTransferTimeout, fetchUpstream, safeAttachmentName } from '../../ht
 type Credential = { email: string; key: string };
 export type Message = { id: number; sender_full_name: string; sender_id: number; content: string; subject: string;
   timestamp?: number; flags?: string[]; stream_id?: number; display_recipient?: string | { id: number; full_name: string }[] };
-type Subscription = { stream_id: number; name: string; invite_only: boolean };
+type Subscription = { stream_id: number; name: string; invite_only: boolean; first_message_id?: number | null };
 const origin = () => {
   if (!process.env.ZULIP_ORIGIN) throw new ServiceUnavailableException('Zulip не настроен');
   return process.env.ZULIP_ORIGIN;
 };
+
+export class ZulipRateLimitException extends ServiceUnavailableException {
+  constructor() { super('Zulip временно ограничил частоту запросов. Повторите попытку.'); }
+}
 
 export async function zulip<T>(path: string, credential?: Credential, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
   if (credential) {
     headers.set('Authorization', 'Basic ' + Buffer.from(credential.email + ':' + credential.key).toString('base64'));
   }
-  const response = await fetchUpstream(origin(), '/api/v1/' + path, { ...init, headers });
-  if (response.status === 401 || response.status === 403 || response.status === 404) throw new NotFoundException();
-  if (response.status >= 500) throw new ServiceUnavailableException('Zulip временно недоступен');
-  const result = await response.json() as T & { code?: string };
-  if (!response.ok && result.code !== 'BAD_EVENT_QUEUE_ID') throw new BadRequestException('Zulip отклонил запрос');
-  return result;
+  for (let attempt = 0; ; attempt++) {
+    const response = await fetchUpstream(origin(), '/api/v1/' + path, { ...init, headers });
+    if (response.status === 401 || response.status === 403 || response.status === 404) throw new NotFoundException();
+    if (response.status >= 500) throw new ServiceUnavailableException('Zulip временно недоступен');
+    const result = await response.json() as T & { code?: string; 'retry-after'?: number };
+    if (response.status === 429 && result.code === 'RATE_LIMIT_HIT') {
+      const wait = result['retry-after'] ?? Number(response.headers.get('Retry-After') ?? 1);
+      if (attempt === 5 || !Number.isFinite(wait) || wait < 0 || wait > 2) throw new ZulipRateLimitException();
+      await delay(wait * 1000 + 50 + Math.random() * 150, undefined, { signal: init.signal ?? undefined });
+      continue;
+    }
+    if (!response.ok && result.code !== 'BAD_EVENT_QUEUE_ID') throw new BadRequestException('Zulip отклонил запрос');
+    return result;
+  }
 }
 
 export async function individual(userId: string, sql: typeof db | PoolClient = db) {
@@ -123,6 +136,105 @@ type HistoryQuery = { search?: string; recipients?: number[]; channel?: { id: nu
 function messageRange(anchor: number | 'newest', before: number, after: number, includeAnchor = false) {
   return new URLSearchParams({ anchor: String(anchor), num_before: String(before), num_after: String(after),
     include_anchor: String(includeAnchor), apply_markdown: 'false', allow_empty_topic_name: 'true' });
+}
+
+async function messagesById(credential: Credential, ids: number[]) {
+  const params = new URLSearchParams({ message_ids: JSON.stringify(ids), apply_markdown: 'false', allow_empty_topic_name: 'true' });
+  return (await zulip<{ messages: Message[] }>('messages?' + params, credential)).messages;
+}
+
+export async function chatUnread(credential: Credential & { externalId: number }) {
+  const params = messageRange('newest', 1_000, 0);
+  params.set('narrow', JSON.stringify([{ operator: 'is', operand: 'unread' },
+    { operator: 'sender', operand: credential.externalId, negated: true }]));
+  const direct: Record<string, number> = {};
+  const channels = new Map<number, Map<string, { name: string; count: number }>>();
+  for (;;) {
+    const { messages, found_oldest } = await zulip<{ messages: Message[]; found_oldest: boolean }>('messages?' + params, credential);
+    for (const message of messages) {
+      if (message.sender_id === credential.externalId) continue;
+      if (message.stream_id === undefined) {
+        const members = directMembers(message);
+        if (!members?.some(member => member.id === credential.externalId)) continue;
+        const key = members.map(member => member.id).join(',');
+        direct[key] = (direct[key] ?? 0) + 1;
+        continue;
+      }
+      const topics = channels.get(message.stream_id) ?? new Map();
+      const key = message.subject.toLowerCase();
+      const topic = topics.get(key) ?? { name: message.subject, count: 0 };
+      topic.count++;
+      topics.set(key, topic);
+      channels.set(message.stream_id, topics);
+    }
+    if (found_oldest || !messages.length) break;
+    const anchor = messages[0].id;
+    if (params.get('anchor') !== 'newest' && anchor >= Number(params.get('anchor'))) {
+      throw new ServiceUnavailableException('Не удалось дочитать непрочитанные сообщения Zulip');
+    }
+    params.set('anchor', String(anchor));
+  }
+  const allowed = await subscriptions(credential);
+  return { direct, channels: allowed.flatMap(({ stream_id: id }) => {
+    const topics = channels.get(id);
+    return topics ? [{ id, topics: [...topics.values()] }] : [];
+  }) };
+}
+
+export async function recentChats(credential: Credential & { externalId: number }) {
+  const [available, registry] = await Promise.all([
+    subscriptions(credential),
+    zulip<{ queue_id?: string | null; recent_private_conversations: { max_message_id: number }[] }>('register', credential, {
+      method: 'POST', body: new URLSearchParams({ event_types: '[]', fetch_event_types: '["recent_private_conversations"]' })
+    })
+  ]);
+  if (registry.queue_id) {
+    await zulip('events?' + new URLSearchParams({ queue_id: registry.queue_id }), credential,
+      { method: 'DELETE', signal: AbortSignal.timeout(5_000) }).catch(() => undefined);
+  }
+  const messages: Message[] = [];
+  const ids = registry.recent_private_conversations.map(item => item.max_message_id).filter(id => id > 0);
+  for (let offset = 0; offset < ids.length; offset += 200) {
+    const latest = await messagesById(credential, ids.slice(offset, offset + 200));
+    messages.push(...latest.filter(message => message.stream_id === undefined &&
+      directMembers(message)?.some(member => member.id === credential.externalId)));
+  }
+  const activeChannels = available.filter(channel => channel.first_message_id !== null);
+  if (!activeChannels.length) return messages.map(message => messageView(message, credential.externalId));
+  const channelHistory = messageRange('newest', 500, 0);
+  channelHistory.set('narrow', JSON.stringify([{ operator: 'is', operand: 'dm', negated: true }]));
+  const page = await zulip<{ messages: Message[] }>('messages?' + channelHistory, credential);
+  const newestByChannel = new Map<number, Message>();
+  for (const message of page.messages) {
+    if (message.stream_id !== undefined) newestByChannel.set(message.stream_id, message);
+  }
+  const remaining = activeChannels.filter(({ stream_id: id }) => !newestByChannel.has(id));
+  messages.push(...newestByChannel.values());
+  // Resolve only channels absent from personal history, for example quiet channels with older shared history.
+  for (let offset = 0; offset < remaining.length; offset += 4) {
+    const batch = await Promise.all(remaining.slice(offset, offset + 4).map(async ({ stream_id: id }) => {
+      const params = messageRange('newest', 1, 0);
+      params.set('narrow', JSON.stringify([{ operator: 'channel', operand: id }]));
+      const result = await zulip<{ messages: Message[] }>('messages?' + params, credential);
+      return result.messages.filter(message => message.stream_id === id);
+    }));
+    messages.push(...batch.flat());
+  }
+  return (await subscribedMessages(credential, messages)).map(message => messageView(message, credential.externalId));
+}
+
+export async function addReadFlag(credential: Credential, ids: number[]) {
+  await zulip('messages/flags', credential, { method: 'POST',
+    body: new URLSearchParams({ messages: JSON.stringify(ids), op: 'add', flag: 'read' }) });
+}
+
+export async function readChatMessages(credential: Credential & { externalId: number }, ids: number[], verifySession: () => Promise<unknown>) {
+  const messages = await subscribedMessages(credential, await messagesById(credential, ids));
+  const visible = new Set(messages.filter(message => message.stream_id !== undefined ||
+    directMembers(message)?.some(member => member.id === credential.externalId)).map(message => message.id));
+  if (ids.some(id => !visible.has(id))) throw new NotFoundException();
+  await verifySession();
+  await addReadFlag(credential, ids);
 }
 
 export async function history(credential: Credential, { search, recipients, channel, before, around, unread }: HistoryQuery = {}) {

@@ -1,21 +1,23 @@
-.fjord-mail, .fjord-tasks, .fjord-mail-work, .fjord-mail-list, .fjord-mail-reader {
+.fjord-mail, .fjord-tasks, .fjord-mail-work, .fjord-mail-list, .fjord-mail-reader, .fjord-task-main, .fjord-task-detail {
   min-width: 0;
   min-height: 0;
 }
-.fjord-mail, .fjord-mail-list, .fjord-mail-reader {
+.fjord-mail, .fjord-mail-list, .fjord-mail-reader, .fjord-task-detail {
   display: flex;
   flex-direction: column;
 }
-.fjord-mail { flex: 1; gap: var(--space-3); }
-.fjord-mail-work {
+.fjord-mail, .fjord-tasks { flex: 1; }
+.panel.fjord-mail-work {
   display: grid;
   flex: 1;
-  grid-template-columns: minmax(15rem, 34%) minmax(0, 1fr);
+  grid-template-columns: clamp(14rem, 35%, 24rem) minmax(0, 1fr);
   overflow: hidden;
   padding: 0;
 }
 .fjord-mail-list { border-inline-end: 1px solid var(--line); }
-.fjord-mail-tools, .fjord-work-actions { padding: var(--space-3) var(--space-4); border-block-end: 1px solid var(--line); }
+.fjord-mail-tools, .fjord-work-actions { padding: var(--space-2) var(--space-4); border-block-end: 1px solid var(--line); }
+.fjord-mail-tools { display: grid; gap: var(--space-2); }
+.fjord-mail-tools label { width: 100%; }
 .fjord-work-actions, .fjord-actions, .fjord-tabs, .fjord-task-tools {
   display: flex;
   flex-wrap: wrap;
@@ -28,9 +30,9 @@
 .fjord-search { display: flex; align-items: center; gap: var(--space-2); position: relative; width: min(100%, 27rem); }
 .fjord-search .icon { position: absolute; inset-inline-start: var(--space-3); color: var(--muted); pointer-events: none; }
 .fjord-search input[type="search"] { width: 100%; padding-inline-start: var(--space-8); }
-.fjord-mail-rows, .fjord-letter { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
+.fjord-mail-rows, .fjord-letter, .fjord-task-detail-body { flex: 1; }
 .fjord-mail-rows ul, .fjord-task-list ul, .fjord-file-list { margin: 0; padding: 0; list-style: none; }
-.fjord-mail-rows .feedback, .fjord-work-empty { margin: var(--space-3); }
+.fjord-mail-rows .feedback, .fjord-work-empty, .fjord-task-list > .feedback { margin: var(--space-3); }
 button.fjord-mail-row, button.fjord-task-row {
   width: 100%;
   background: var(--surface);
@@ -42,15 +44,26 @@ button.fjord-mail-row, button.fjord-task-row {
 }
 button.fjord-mail-row {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   justify-items: start;
   gap: var(--space-1);
-  padding: var(--space-3) var(--space-4);
+  padding: var(--space-2) var(--space-4);
 }
-button.fjord-mail-row strong { font-weight: 650; }
-.fjord-mail-metadata { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-3); color: var(--muted); font-size: var(--type-small); }
-.fjord-mail-metadata time { white-space: normal; }
-button.fjord-mail-row:hover, button.fjord-task-row:hover { background: var(--quiet); }
-button.fjord-mail-row[aria-current] { background: var(--selected); color: var(--accent-ink); }
+button.fjord-mail-row strong, .fjord-task-title strong { font-weight: 550; }
+.fjord-mail-metadata {
+  display: flex;
+  width: 100%;
+  justify-content: space-between;
+  gap: var(--space-2);
+  color: var(--muted);
+  font-size: .8125rem;
+  font-weight: 400;
+}
+.fjord-mail-metadata small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: inherit; }
+.fjord-mail-metadata time { white-space: nowrap; text-align: end; font-variant-numeric: tabular-nums; }
+button.fjord-mail-row:enabled:hover, button.fjord-task-row:enabled:hover { background: var(--quiet); }
+button.fjord-mail-row[aria-current], button.fjord-task-row[aria-current] { background: var(--selected); color: var(--accent-ink); }
+button.fjord-mail-row[aria-current]:enabled:hover, button.fjord-task-row[aria-current]:enabled:hover { background: var(--selected); }
 button.fjord-mail-row:focus-visible, button.fjord-task-row:focus-visible, .fjord-letter:focus-visible { outline-offset: -3px; }
 .fjord-letter { padding: var(--space-4) var(--space-6) var(--space-6); }
 .fjord-letter h3 { margin-block: var(--space-3); font-size: clamp(1.15rem, 2vw, 1.5rem); }
@@ -65,7 +78,7 @@ button.fjord-mail-row:focus-visible, button.fjord-task-row:focus-visible, .fjord
 }
 .fjord-facts dt { color: var(--muted); }
 .fjord-facts dd { margin: 0; overflow-wrap: anywhere; }
-.fjord-letter-form { margin-block: var(--space-3); }
+.fjord-letter-form { margin-block: var(--space-3); padding-block-end: var(--space-4); border-block-end: 1px solid var(--line); }
 .fjord-letter-form h4 { margin: 0; }
 .fjord-file-list { display: flex; flex-wrap: wrap; align-items: start; gap: var(--space-2); }
 .fjord-file-list a {
@@ -80,14 +93,21 @@ button.fjord-mail-row:focus-visible, button.fjord-task-row:focus-visible, .fjord
   overflow-wrap: anywhere;
 }
 .fjord-file-list li { min-width: 0; max-width: 100%; }
-.fjord-tasks { display: grid; align-content: start; gap: var(--space-4); }
+.fjord-tasks {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  gap: var(--space-4);
+}
+.fjord-tasks--detail { grid-template-columns: minmax(0, 3fr) minmax(20rem, 2fr); }
+.fjord-task-main { display: flex; flex-direction: column; gap: var(--space-3); }
 .fjord-task-tools { gap: var(--space-2) var(--space-4); }
 .fjord-task-tools .fjord-search { flex: 1 1 15rem; }
 .fjord-task-tools :is(.check, .fjord-task-sort) { width: auto; min-width: 0; }
-.fjord-task-list { padding: 0; overflow: hidden; }
+.panel.fjord-task-list { container-type: inline-size; padding: 0; }
 .fjord-task-grid {
   display: grid;
-  grid-template-columns: minmax(11rem, 2fr) minmax(7rem, 1fr) repeat(2, minmax(7rem, 1fr)) minmax(8rem, 1fr);
+  grid-template-columns: minmax(0, 1.8fr) minmax(0, 1.25fr) repeat(3, minmax(0, 1fr));
   align-items: center;
   justify-items: start;
   justify-content: stretch;
@@ -96,24 +116,57 @@ button.fjord-mail-row:focus-visible, button.fjord-task-row:focus-visible, .fjord
 }
 .fjord-task-list-head { color: var(--muted); background: var(--quiet); border-block-end: 1px solid var(--line); font-size: var(--type-small); font-weight: 650; }
 .fjord-task-grid > span { min-width: 0; overflow-wrap: anywhere; }
-.fjord-task-row .fjord-task-title { white-space: pre-wrap; }
+.fjord-task-row .fjord-task-title { white-space: pre-wrap; align-self: start; }
 .fjord-task-title small { display: block; margin-block-start: var(--space-1); color: var(--muted); }
-.fjord-task-person small, .fjord-task-deadline small { display: none; }
+.fjord-task-person, .fjord-task-deadline { font-size: var(--type-small); font-weight: 400; }
+.fjord-task-person small, .fjord-task-deadline small { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; }
 .fjord-task-late .badge { background: var(--error-bg); color: var(--error-ink); }
 .fjord-task-list-total { margin: 0; padding: var(--space-2) var(--space-4); color: var(--muted); font-size: var(--type-small); }
-.fjord-task-details h3, .fjord-task-result h4 { margin-block: var(--space-3); }
+.panel.fjord-task-detail { padding: 0; overflow: hidden; }
+.fjord-task-detail-actions { justify-content: end; }
+.fjord-task-detail-body { padding: var(--space-4); }
+.fjord-task-detail-body h3, .fjord-task-result h4 { margin-block: var(--space-3); }
 .fjord-task-materials { margin-block: var(--space-3); }
 
-@media (width < 64rem) {
+@container (width < 37rem) {
   .fjord-task-list-head { display: none; }
-  button.fjord-task-row { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2) var(--space-3); }
+  button.fjord-task-row { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: var(--space-2) var(--space-3); }
   .fjord-task-title { grid-column: 1 / -1; }
-  .fjord-task-person small, .fjord-task-deadline small { display: block; color: var(--muted); margin-block-end: var(--space-1); }
+  .fjord-task-deadline { grid-column: 2; grid-row: 2; }
+  .fjord-task-person small, .fjord-task-deadline small {
+    display: block;
+    position: static;
+    width: auto;
+    height: auto;
+    clip-path: none;
+    overflow: visible;
+    color: var(--muted);
+  }
+}
+@media (pointer: fine) {
+  .fjord-mail-tools :is(input[type="search"], select), .fjord-work-actions button,
+  .fjord-task-tools :is(input[type="search"], select), .fjord-tabs button.secondary {
+    min-height: 2.25rem;
+    padding-block: var(--space-1);
+    font-size: var(--type-small);
+  }
+  .fjord-task-detail-actions .icon-button { inline-size: 2.25rem; }
+}
+@media (width >= 64rem) {
+  .fjord-task-detail-actions .fjord-work-back { display: none; }
+}
+@media (width < 64rem) {
+  .fjord-tasks--detail { grid-template-columns: minmax(0, 1fr); }
+  .fjord-tasks--detail .fjord-task-main, .fjord-task-detail-actions .fjord-task-close { display: none; }
+  .fjord-task-detail-actions { justify-content: start; }
+}
+@media (width >= 48rem) {
+  .fjord-mail-reader .fjord-work-back, .fjord-mail-reader .fjord-work-actions:has(.fjord-work-back:only-child) { display: none; }
 }
 @media (width < 48rem) {
-  .fjord-mail-work { display: flex; }
+  .panel.fjord-mail-work { display: flex; }
   .fjord-mail-list, .fjord-mail-reader { flex: 1; border: 0; }
-  .fjord-mail .fjord-mail-reader, .fjord-mail--detail :is(.fjord-mail-filters, .fjord-mail-list) { display: none; }
+  .fjord-mail .fjord-mail-reader, .fjord-mail--detail .fjord-mail-list { display: none; }
   .fjord-mail--detail .fjord-mail-reader { display: flex; }
   .fjord-mail-tools, .fjord-work-actions { padding: var(--space-2) var(--space-3); }
   .fjord-letter { padding: var(--space-3); }

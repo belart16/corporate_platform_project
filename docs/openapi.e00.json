@@ -285,6 +285,57 @@
         }
       }
     },
+    "/api/v1/chat/recent": {
+      "get": {
+        "summary": "Последнее доступное сообщение каждой недавней беседы Zulip и каждого канала, на который подписан сотрудник",
+        "responses": {
+          "200": {"description": "Сообщения для строк списка", "content": {"application/json": {"schema": {"type": "array", "items": {"$ref": "#/components/schemas/Message"}}}}},
+          "401": {"description": "Требуется активная сессия"},
+          "404": {"description": "Учётная запись Zulip недоступна"},
+          "503": {"description": "Интеграция временно недоступна"}
+        }
+      }
+    },
+    "/api/v1/chat/unread": {
+      "get": {
+        "summary": "Непрочитанные входящие по личным и групповым беседам и темам доступных каналов",
+        "responses": {
+          "200": {"description": "Счётчики текущего сотрудника", "content": {"application/json": {"schema": {
+            "type": "object", "required": ["direct", "channels"], "properties": {
+              "direct": {"type": "object", "description": "Ключ соответствует Message.conversation.key", "additionalProperties": {"type": "integer", "minimum": 1}},
+              "channels": {"type": "array", "items": {"type": "object", "required": ["id", "topics"], "properties": {
+                "id": {"type": "integer", "minimum": 1}, "topics": {"type": "array", "items": {"type": "object", "required": ["name", "count"], "properties": {
+                  "name": {"type": "string"}, "count": {"type": "integer", "minimum": 1}
+                }}}
+              }}}
+            }
+          }}}},
+          "401": {"description": "Требуется активная сессия"},
+          "404": {"description": "Учётная запись Zulip недоступна"},
+          "503": {"description": "Интеграция временно недоступна"}
+        }
+      }
+    },
+    "/api/v1/chat/read": {
+      "post": {
+        "summary": "Отметить прочитанным набор видимых сообщений для текущего сотрудника",
+        "parameters": [{"$ref": "#/components/parameters/PlatformOrigin"}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {
+          "type": "object", "required": ["ids"], "additionalProperties": false,
+          "properties": {"ids": {"type": "array", "minItems": 1, "maxItems": 100, "items": {"type": "integer", "minimum": 1}}}
+        }}}},
+        "responses": {
+          "201": {"description": "Отметки сохранены", "content": {"application/json": {
+            "schema": {"type": "object", "required": ["status"], "properties": {"status": {"const": "ok"}}}
+          }}},
+          "400": {"description": "Некорректный набор идентификаторов"},
+          "401": {"description": "Требуется активная сессия"},
+          "403": {"description": "Недопустимый Origin"},
+          "404": {"description": "Хотя бы одно сообщение недоступно, отметки не менялись"},
+          "503": {"description": "Интеграция временно недоступна"}
+        }
+      }
+    },
     "/api/v1/channels": {
       "get": {
         "summary": "Подписки текущего сотрудника на каналы Zulip",
