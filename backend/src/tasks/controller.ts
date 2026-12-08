@@ -1,10 +1,18 @@
-import { BadRequestException, Body, ConflictException, Controller, Get, Headers, NotFoundException, Param, Post, Req, Res } from '@nestjs/common';
+import { BadRequestException, Body, ConflictException, Controller, Get, Headers, NotFoundException, Param, Post, Req, Res,
+  UploadedFiles, UseGuards, UseInterceptors } from '@nestjs/common';
+import { FilesInterceptor } from '@nestjs/platform-express';
 import { createHash, randomUUID } from 'node:crypto';
+import { rm } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { currentUser } from '../auth/session.js';
+import { chatAttachmentCount } from '../conversations/attachment.js';
+import { chatAttachmentStorage } from '../conversations/attachment-storage.js';
 import { db, transaction } from '../db.js';
-import { download, fields, numberId, text, uuid } from '../http.js';
+import { attachmentHeaders, chatAttachmentLimit, download, fields, numberId, text, uuid } from '../http.js';
 import { mailboxReference, materialReference, readAttachment, readSource } from '../mail/store.js';
+import { resultFileContent, saveTaskResult, TaskResultUploadGuard } from './result-files.js';
 
 const view = `id, creator_id, assignee_id,
   (SELECT creator.display_name FROM app_user creator WHERE creator.id = task.creator_id) AS creator_name,
@@ -44,7 +52,9 @@ export class TasksController {
   async task(@Req() request: IncomingMessage, @Param('id') id: string) {
     const user = await currentUser(request);
     const { rows: [task] } = await db.query(
-      `SELECT ${view} FROM task WHERE id = $2 AND ${visible}`, [user.id, uuid(id)]
+      `SELECT ${view}, COALESCE((SELECT jsonb_agg(jsonb_build_object('id', f.id, 'filename', filename, 'size', size) ORDER BY position)
+       FROM task_result_file f WHERE f.task_id = task.id), '[]'::jsonb) AS result_files
+       FROM task WHERE id = $2 AND ${visible}`, [user.id, uuid(id)]
     );
     if (!task) throw new NotFoundException();
     return task;
@@ -122,16 +132,29 @@ export class TasksController {
   }
 
   @Post('tasks/:id/result')
-  async result(@Req() request: IncomingMessage, @Param('id') id: string, @Body() input: unknown) {
+  @UseGuards(TaskResultUploadGuard)
+  @UseInterceptors(FilesInterceptor('file', chatAttachmentCount, {
+    storage: chatAttachmentStorage,
+    limits: { fileSize: chatAttachmentLimit + 1, files: chatAttachmentCount, fields: 1, fieldSize: 32_000, parts: chatAttachmentCount + 2 }
+  }))
+  async result(@Req() request: IncomingMessage, @Param('id') id: string, @Body() input: unknown,
+    @UploadedFiles() uploads: { path: string }[] = []) {
+    try { return await saveTaskResult(request, uuid(id), input, uploads); }
+    finally { await Promise.all(uploads.map(file => rm(file.path, { force: true }))); }
+  }
+
+  @Get('tasks/:id/result/files/:file')
+  async resultFile(@Req() request: IncomingMessage, @Res() response: ServerResponse,
+    @Param('id') id: string, @Param('file') file: string) {
     const user = await currentUser(request);
-    const { result } = fields(input, ['result']);
-    const { rows: [task] } = await db.query(
-      `UPDATE task SET result = $1, result_at = COALESCE(result_at, now())
-       WHERE id = $2 AND assignee_id = $3 AND (result IS NULL OR result = $1) RETURNING id`,
-      [text(result, 4000), uuid(id), user.id]
+    const fileId = uuid(file);
+    const { rows: [attachment] } = await db.query<{ filename: string; size: number }>(
+      `SELECT filename, size FROM task_result_file f JOIN task ON task.id = f.task_id
+       WHERE task.id = $2 AND f.id = $3 AND ${visible}`, [user.id, uuid(id), fileId]
     );
-    if (!task) throw new NotFoundException();
-    return task;
+    if (!attachment) throw new NotFoundException();
+    response.writeHead(200, { ...attachmentHeaders(attachment.filename), 'Content-Length': attachment.size });
+    await pipeline(Readable.from(resultFileContent(fileId, attachment.size)), response);
   }
 
   @Get('notifications')

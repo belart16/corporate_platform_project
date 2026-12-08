@@ -181,7 +181,7 @@ fieldset { width: min(100%, 34rem); min-width: 0; margin: 0; border: 1px solid v
 .staff-field, .staff-filter { display: grid; gap: .25rem; min-width: 0; }
 .staff-field { width: min(100%, 34rem); }
 .staff-filter { max-width: 100%; }
-.staff-actions select, .staff-card :is(input, select) { width: 100%; min-width: 0; }
+.staff-actions select, .staff-card :is(input:not([type="checkbox"]), select) { width: 100%; min-width: 0; }
 .staff [aria-pressed="true"] { border-color: var(--focus); background: var(--selected); }
 .staff-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-4); align-items: start; }
 .staff-layout.staff-selected { grid-template-columns: minmax(0, 1fr) minmax(19rem, .63fr); }
@@ -206,6 +206,10 @@ fieldset { width: min(100%, 34rem); min-width: 0; margin: 0; border: 1px solid v
 .staff-facts dt { color: var(--muted); }
 .staff-facts dd { margin: 0; }
 .staff-actions button.staff-block { color: var(--error-ink); border-color: var(--error-ink); }
+.contact-scope { margin-block-start: var(--space-3); }
+.contact-scope summary { cursor: pointer; padding-block: var(--space-2); }
+.contact-scope fieldset { margin-block: var(--space-2); }
+.contact-scope .check { overflow-wrap: anywhere; }
 .permission-card { display: grid; gap: .75rem; margin-top: 1rem; }
 .permission-card :is(h3, p, ul) { margin: 0; }
 .permission-card :is(select, fieldset), #permissions-title ~ label select { min-width: 0; max-width: 100%; }

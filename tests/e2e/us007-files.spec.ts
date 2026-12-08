@@ -87,11 +87,15 @@ test('US-007 файл в личном чате и группе, проверка
     const page = await a.context.newPage();
     await page.goto('/');
     await page.getByRole('button', { name: 'Новый чат', exact: true }).click();
+    await page.getByRole('button', { name: 'Создать группу', exact: true }).click();
+    await page.getByLabel('Название группы').fill('Материалы US-007 ' + key.slice(0, 8));
+    await page.getByRole('button', { name: 'Далее', exact: true }).click();
+    await page.getByRole('checkbox', {name:'Исполнитель', exact:true}).check({timeout:10_000});
+    await page.getByRole('checkbox', {name:'Наблюдатель', exact:true}).check({timeout:10_000});
+    await page.getByRole('dialog').getByRole('button', { name: 'Создать', exact: true }).click();
     const attachmentButton = page.getByRole('button', { name: 'Добавить файлы', exact: true });
     await expect(attachmentButton).toHaveAccessibleDescription(/До 5 файлов, всего до 100 МиБ/);
     await expect(page.locator('#chat-file-limits')).toHaveClass('sr-only');
-    await page.getByLabel('Исполнитель', { exact: true }).check();
-    await page.getByLabel('Наблюдатель', { exact: true }).check();
     const picker = page.getByLabel('Файлы', { exact: true });
     await picker.setInputFiles(files);
     await picker.evaluate((input, limit) => {

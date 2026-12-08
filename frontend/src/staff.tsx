@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { ContactScope } from './contact-scope';
 import { Avatar, Badge, Feedback } from './ui';
 
 type Department = { id: string; name: string };
@@ -174,6 +175,7 @@ export function Staff({ view, request, fail, clearError }: {
               {selectedEmployee.active ? 'Повторить подготовку' : 'Повторить отзыв'}
             </button>}
         </div>}
+        {selectedEmployee?.active && <ContactScope key={selectedEmployee.id} personId={selectedEmployee.id} request={request} fail={fail} />}
       </section>}
     </div>}
 

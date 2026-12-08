@@ -72,7 +72,7 @@ export async function download(response: Response, target: ServerResponse, autho
   target.end(Buffer.concat(chunks));
 }
 
-function attachmentHeaders(filename?: string) {
+export function attachmentHeaders(filename?: string) {
   return {
     'Content-Type': 'application/octet-stream',
     'Content-Disposition': filename ? `attachment; filename*=UTF-8''${encodeURIComponent(filename)}` : 'attachment',

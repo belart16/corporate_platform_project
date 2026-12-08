@@ -49,6 +49,11 @@ try {
           AND g.operation = operations.operation AND g.granted_by IS NULL) ON CONFLICT DO NOTHING`, [id]);
     }
   }
+  await db.query('INSERT INTO department (id, name) VALUES ($1, $2) ON CONFLICT DO NOTHING',
+    [randomUUID(), 'Тестовое подразделение E00']);
+  await db.query(`UPDATE app_user SET department_id = (SELECT id FROM department WHERE name = $1)
+    WHERE department_id IS NULL AND active AND email = ANY($2::text[])`,
+  ['Тестовое подразделение E00', ['person-a@example.test', 'person-b@example.test', 'person-c@example.test', 'director@example.test']]);
   if (testChat.author && testChat.sender && testChat.recipient) {
     const author = await individual(testChat.author);
     const marker = 'Материалы закрытого чата E00';

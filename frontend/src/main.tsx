@@ -1,14 +1,13 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Staff } from './staff';
-import { Permissions } from './permissions';
+import { StaffDirectory, type DirectoryPerson } from './staff-directory';
 import { Chats } from './chats';
 import { Inbox, Tasks } from './work-items';
 import { Avatar, BrandMark, Dialog, Feedback, Icon } from './ui';
 import './style.css';
 
 type Person = { id: string; display_name: string };
-type ChatPerson = Person & { chat_ready: boolean; director: boolean };
 type Profile = Person & { email: string; session_expires_at: string; can_manage_staff: boolean; can_manage_permissions: boolean };
 type Notice = { task_id: string };
 const modules = ['Чаты', 'Входящая почта', 'Поручения', 'Сотрудники'] as const;
@@ -114,7 +113,8 @@ function Workspace({ user, endSession }: { user: Profile; endSession: (message?:
   const [previewDismissed, setPreviewDismissed] = useState(false);
   const [section, setSection] = useState<Section>('Чаты');
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('personal');
-  const [people, setPeople] = useState<ChatPerson[]>([]);
+  const [people, setPeople] = useState<DirectoryPerson[]>();
+  const [directRecipient, setDirectRecipient] = useState<Person>();
   const [notices, setNotices] = useState<Notice[]>([]);
   const [profile, setProfile] = useState(user);
   const [articleId, setArticleId] = useState(() => new URLSearchParams(location.search).get('article'));
@@ -135,9 +135,9 @@ function Workspace({ user, endSession }: { user: Profile; endSession: (message?:
     let active = true;
     let timer: ReturnType<typeof setTimeout>;
     const report = (error: unknown) => { if (active) fail(error); };
-    void request<ChatPerson[]>('/people').then(setPeople).catch(report);
     async function refresh() {
       await Promise.all([
+        request<DirectoryPerson[]>('/people').then(value => { if (active) setPeople(value); }).catch(report),
         request<Notice[]>('/notifications').then(value => { if (active) setNotices(value); }).catch(report),
         request<Profile>('/me').then(value => { if (active) setProfile(value); }).catch(report)
       ]);
@@ -168,7 +168,7 @@ function Workspace({ user, endSession }: { user: Profile; endSession: (message?:
     return () => document.removeEventListener('keydown', dismissPreview);
   }, [expanded, isMobile]);
 
-  const sectionAvailable = section !== 'Сотрудники' || profile.can_manage_permissions;
+  const sectionAvailable = section !== 'Сотрудники' || !profile.can_manage_staff;
   useEffect(() => {
     if (sectionAvailable) return;
     setSection('Чаты');
@@ -206,6 +206,7 @@ function Workspace({ user, endSession }: { user: Profile; endSession: (message?:
     setMenuOpen(false);
     setError('');
     setSection(section);
+    setDirectRecipient(undefined);
     setArticleId(section === 'Входящая почта' ? id ?? null : null);
     setTaskId(section === 'Поручения' ? id ?? null : null);
     const query = id ? '?' + new URLSearchParams({ [section === 'Поручения' ? 'task' : 'article']: id }) : '/';
@@ -216,10 +217,10 @@ function Workspace({ user, endSession }: { user: Profile; endSession: (message?:
   const activeSection = taskId ? 'Поручения' : articleId ? 'Входящая почта' : availableSection;
   const activeSettingsTab = profile.can_manage_staff ? settingsTab : 'personal';
   const split = activeSection === 'Чаты' || activeSection === 'Входящая почта' || activeSection === 'Поручения';
-  const recipients = people.filter(person => person.id !== user.id);
+  const recipients = (people ?? []).filter(person => person.id !== user.id);
   const menuLabel = isMobile ? 'Открыть меню' : expanded ? 'Свернуть меню' : 'Развернуть меню';
   const navigation = <nav className="navigation" aria-label="Разделы" id="workspace-navigation">
-    {modules.filter(module => module !== 'Сотрудники' || profile.can_manage_permissions).map(module => {
+    {modules.filter(module => module !== 'Сотрудники' || !profile.can_manage_staff).map(module => {
       const label = module === 'Входящая почта' ? 'Почта' : module;
       return <button className="nav-link" type="button" key={module} aria-current={module === activeSection ? 'page' : undefined}
         aria-label={label} onClick={() => open(module)}><Icon name={moduleIcons[module]} /><span>{label}</span></button>;
@@ -274,7 +275,12 @@ function Workspace({ user, endSession }: { user: Profile; endSession: (message?:
       close={() => setMenuOpen(false)} drawer>{navigation}</Dialog>}
     <main className={`workspace-main${split ? ' workspace-main--split' : ''}`} id="main" tabIndex={-1} ref={main}>
     {error && <Feedback tone="error">{error}</Feedback>}
-    {activeSection === 'Сотрудники' && <Permissions request={request} fail={fail} />}
+    {activeSection === 'Сотрудники' && <StaffDirectory people={people} userId={user.id}
+      canManagePermissions={profile.can_manage_permissions} request={request} fail={fail}
+      openChat={({ id, display_name }) => {
+        open('Чаты');
+        setDirectRecipient({ id, display_name });
+      }} />}
     {activeSection === 'Настройки' && <section aria-labelledby="settings-title">
       <h2 id="settings-title">Настройки</h2>
       {profile.can_manage_staff && <div className="staff-actions settings-tabs" role="group" aria-label="Разделы настроек">
@@ -299,7 +305,8 @@ function Workspace({ user, endSession }: { user: Profile; endSession: (message?:
         </time></dd></div>
       </dl>
     </section>}
-    {activeSection === 'Чаты' && <Chats people={people} userId={user.id} request={request} fail={fail} clearError={() => setError('')} />}
+    {activeSection === 'Чаты' && <Chats people={people ?? []} userId={user.id} directRecipient={directRecipient}
+      request={request} fail={fail} clearError={() => setError('')} />}
     {activeSection === 'Входящая почта' && <Inbox id={articleId} people={recipients}
       openArticle={id => open('Входящая почта', id)} openTask={id => open('Поручения', id)} fail={fail} request={request} />}
     {activeSection === 'Поручения' && <Tasks id={taskId} user={user} openTask={id => open('Поручения', id)}

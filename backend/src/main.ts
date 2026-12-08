@@ -14,10 +14,11 @@ import { TasksController } from './tasks/controller.js';
 import { DepartmentsController } from './staff/departments.js';
 import { EmployeesController } from './staff/employees.js';
 import { PermissionsController } from './staff/permissions.js';
+import { ContactScopeController } from './staff/directory.js';
 
 @Module({
   controllers: [HealthController, AuthController, ConversationsController, ChannelManagementController, MailController, MailWebhookController,
-    TasksController, DepartmentsController, EmployeesController, PermissionsController]
+    TasksController, DepartmentsController, EmployeesController, PermissionsController, ContactScopeController]
 })
 class AppModule {}
 

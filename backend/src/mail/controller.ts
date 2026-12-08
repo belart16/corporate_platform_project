@@ -53,9 +53,12 @@ export class MailController {
     await currentUser(request);
     const access = await materialReference(user.id, ref.id);
     const files = article.attachments.filter(file => access.can_read || access.allowed.includes(String(file.id)));
+    const canAssign = access.can_read && access.can_assign;
+    const assignees = canAssign ? (await db.query(`SELECT id, display_name FROM app_user
+      WHERE active AND NOT technician AND id <> $1 ORDER BY display_name, id`, [user.id])).rows : undefined;
     return { id: ref.id, mailbox: ref.address, subject: article.subject || ticket.title, body: article.body,
       ...mailMetadata(access.can_read ? article : undefined),
-      canAssign: access.can_read && access.can_assign, canReply: access.can_read && access.can_reply,
+      canAssign, canReply: access.can_read && access.can_reply, assignees,
       files: files.map(({ id, filename }) => ({ id, filename })) };
   }
 

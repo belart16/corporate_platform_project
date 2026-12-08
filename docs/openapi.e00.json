@@ -336,6 +336,44 @@
         }
       }
     },
+    "/api/v1/chat/direct/{id}": {
+      "get": {
+        "summary": "Последнее сообщение личной беседы с контактом из доступного справочника",
+        "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "format": "uuid"}}],
+        "responses": {
+          "200": {"description": "Сообщение или null, если переписки ещё нет", "content": {"application/json": {"schema": {"anyOf": [{"$ref": "#/components/schemas/Message"}, {"type": "null"}]}}}},
+          "401": {"description": "Требуется активная сессия"}, "404": {"description": "Контакт недоступен"}
+        }
+      }
+    },
+    "/api/v1/chat/read-scope": {
+      "post": {
+        "summary": "Отметить прочитанными все доступные сообщения выбранного чата или канала",
+        "parameters": [{"$ref": "#/components/parameters/PlatformOrigin"}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"oneOf": [
+          {"type": "object", "required": ["anchor"], "additionalProperties": false, "properties": {"anchor": {"type": "integer", "minimum": 1}}},
+          {"type": "object", "required": ["channelId"], "additionalProperties": false, "properties": {"channelId": {"type": "integer", "minimum": 1}, "topic": {"type": "string", "maxLength": 60}}}
+        ]}}}},
+        "responses": {"201": {"description": "Персональные отметки обновлены"}, "404": {"description": "Чат недоступен"}}
+      }
+    },
+    "/api/v1/contact-scope/{id}": {
+      "get": {
+        "summary": "Дополнительные отделы справочника сотрудника для директора и техадмина",
+        "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "format": "uuid"}}],
+        "responses": {"200": {"description": "Доступные настройки", "content": {"application/json": {"schema": {"type": "array", "items": {
+          "type": "object", "required": ["id", "name", "visible"], "properties": {"id": {"type": "string", "format": "uuid"}, "name": {"type": "string"}, "visible": {"type": "boolean"}}
+        }}}}}, "403": {"description": "Нет полномочий"}, "404": {"description": "Сотрудник недоступен"}}
+      },
+      "post": {
+        "summary": "Добавить или убрать исключение видимости отдела",
+        "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "format": "uuid"}}, {"$ref": "#/components/parameters/PlatformOrigin"}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["departmentId", "visible"],
+          "additionalProperties": false, "properties": {"departmentId": {"type": "string", "format": "uuid"}, "visible": {"type": "boolean"}}
+        }}}},
+        "responses": {"201": {"description": "Охват справочника обновлён"}, "403": {"description": "Нет полномочий"}, "404": {"description": "Сотрудник или отдел недоступен"}}
+      }
+    },
     "/api/v1/channels": {
       "get": {
         "summary": "Подписки текущего сотрудника на каналы Zulip",
@@ -376,6 +414,39 @@
         }
       }
     },
+    "/api/v1/channels/{id}/members": {
+      "get": {
+        "summary": "Текущий состав доступного канала или группы",
+        "parameters": [{"$ref": "#/components/parameters/ChatChannelId"}],
+        "responses": {"200": {"description": "Список участников"}, "404": {"description": "Чат недоступен"}}
+      }
+    },
+    "/api/v1/channels/{id}/leave": {
+      "post": {
+        "summary": "Покинуть канал или группу от имени текущего сотрудника",
+        "parameters": [{"$ref": "#/components/parameters/ChatChannelId"}, {"$ref": "#/components/parameters/PlatformOrigin"}],
+        "responses": {"201": {"description": "Участие прекращено"}, "404": {"description": "Чат недоступен"}, "409": {"description": "Отсутствует подготовленный управляющий"}}
+      }
+    },
+    "/api/v1/channel-management/groups": {
+      "post": {
+        "summary": "Создать закрытую группу и добавить создателя и выбранных участников",
+        "parameters": [{"$ref": "#/components/parameters/PlatformOrigin"}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"allOf": [
+          {"$ref": "#/components/schemas/RoomOptions"}, {"required": ["name"]}
+        ]}}}},
+        "responses": {"201": {"description": "Группа создана", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ChatId"}}}},
+          "400": {"description": "Недопустимый запрос или дублирующееся имя"}, "403": {"description": "Нет полномочий"}, "404": {"description": "Контакт недоступен"}}
+      }
+    },
+    "/api/v1/channel-management/{id}/update": {
+      "post": {
+        "summary": "Изменить имя, аватар и доступ новых участников к истории",
+        "parameters": [{"$ref": "#/components/parameters/ChatChannelId"}, {"$ref": "#/components/parameters/PlatformOrigin"}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/RoomOptions"}}}},
+        "responses": {"201": {"description": "Настройки сохранены"}, "400": {"description": "Недопустимые настройки"}, "404": {"description": "Управление недоступно"}}
+      }
+    },
     "/api/v1/channel-management": {
       "get": {
         "summary": "Подразделения и каналы в области действующих полномочий",
@@ -388,7 +459,9 @@
         "summary": "Создать закрытый канал подразделения и автоматически включить создателя в состав",
         "parameters": [{"$ref": "#/components/parameters/PlatformOrigin"}],
         "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "properties": {
-          "departmentId": {"type": "string", "format": "uuid"}, "name": {"type": "string", "minLength": 1, "maxLength": 60}
+          "departmentId": {"type": "string", "format": "uuid"}, "name": {"type": "string", "minLength": 1, "maxLength": 60},
+          "avatar": {"$ref": "#/components/schemas/RoomAvatar"}, "historyForNewMembers": {"type": "boolean"},
+          "memberIds": {"type": "array", "items": {"type": "string", "format": "uuid"}}
         }, "required": ["departmentId", "name"], "additionalProperties": false}}}},
         "responses": {
           "201": {"description": "Канал создан", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ChatId"}}}},
@@ -1367,6 +1440,17 @@
         }
       }
     },
+    "/api/v1/tasks/{id}/result/files/{file}": {
+      "get": {
+        "summary": "Скачать файл результата доступного поручения",
+        "parameters": [
+          {"name": "id", "in": "path", "required": true, "schema": {"type": "string", "format": "uuid"}},
+          {"name": "file", "in": "path", "required": true, "schema": {"type": "string", "format": "uuid"}}
+        ],
+        "responses": {"200": {"description": "Файл для скачивания", "content": {"application/octet-stream": {"schema": {"type": "string", "format": "binary"}}}},
+          "400": {"description": "Некорректный идентификатор"}, "401": {"description": "Требуется активная сессия"}, "404": {"description": "Файл недоступен"}}
+      }
+    },
     "/api/v1/tasks/{id}/result": {
       "post": {
         "summary": "Представить результат поручения",
@@ -1408,7 +1492,11 @@
                 ],
                 "additionalProperties": false
               }
-            }
+            },
+            "multipart/form-data": {"schema": {"type": "object", "required": ["file", "payload"], "properties": {
+              "file": {"type": "array", "minItems": 1, "maxItems": 5, "description": "До 100 МиБ суммарно", "items": {"type": "string", "format": "binary"}},
+              "payload": {"type": "string", "description": "Объект JSON с массивом filenames и необязательным текстом result"}
+            }}}
           }
         },
         "responses": {
@@ -2261,9 +2349,18 @@
         "required": ["id", "name"],
         "additionalProperties": false
       },
+      "RoomAvatar": {"anyOf": [{"type": "null"}, {"enum": ["blue", "teal", "violet", "amber", "rose"]},
+        {"type": "string", "pattern": "^data:image/jpeg;base64,", "maxLength": 21871}]},
+      "RoomOptions": {"type": "object", "properties": {
+        "name": {"type": "string", "minLength": 1, "maxLength": 60}, "avatar": {"$ref": "#/components/schemas/RoomAvatar"},
+        "historyForNewMembers": {"type": "boolean", "default": false}, "memberIds": {"type": "array", "items": {"type": "string", "format": "uuid"}}
+      }},
       "Person": {
         "type": "object",
         "properties": {
+          "email": {"type": "string", "format": "email"},
+          "department_name": {"type": ["string", "null"]},
+          "staff_role": {"enum": ["employee", "head", null]},
           "id": {
             "type": "string",
             "format": "uuid"
@@ -2543,8 +2640,10 @@
       },
       "ChatChannel": {
         "type": "object",
-        "properties": {"id": {"type": "integer", "minimum": 1}, "name": {"type": "string"}, "private": {"type": "boolean"}},
-        "required": ["id", "name", "private"],
+        "properties": {"id": {"type": "integer", "minimum": 1}, "name": {"type": "string"}, "private": {"type": "boolean"},
+          "managed": {"type": "boolean"}, "kind": {"enum": ["channel", "group"]}, "avatar": {"$ref": "#/components/schemas/RoomAvatar"},
+          "historyForNewMembers": {"type": "boolean"}, "canManage": {"type": "boolean"}},
+        "required": ["id", "name", "private", "managed"],
         "additionalProperties": false
       },
       "ChannelManagement": {
@@ -2552,13 +2651,17 @@
         "properties": {
           "director": {"type": "boolean"},
           "departments": {"type": "array", "items": {"$ref": "#/components/schemas/Department"}},
-          "channels": {"type": "array", "items": {"type": "object", "properties": {
-            "id": {"type": "integer", "minimum": 1}, "name": {"type": "string"}, "department_id": {"type": "string", "format": "uuid"}
-          }, "required": ["id", "name", "department_id"], "additionalProperties": false}}
+          "channels": {"type": "array", "items": {"$ref": "#/components/schemas/ManagedRoom"}},
+          "groups": {"type": "array", "items": {"$ref": "#/components/schemas/ManagedRoom"}}
         },
-        "required": ["director", "departments", "channels"],
+        "required": ["director", "departments", "channels", "groups"],
         "additionalProperties": false
       },
+      "ManagedRoom": {"type": "object", "required": ["id", "kind", "name", "department_id", "created_by", "avatar", "historyForNewMembers"], "properties": {
+        "id": {"type": "integer"}, "kind": {"enum": ["group", "channel"]}, "name": {"type": "string"},
+        "department_id": {"type": ["string", "null"], "format": "uuid"}, "created_by": {"type": "string", "format": "uuid"},
+        "avatar": {"$ref": "#/components/schemas/RoomAvatar"}, "historyForNewMembers": {"type": "boolean"}
+      }},
       "Message": {
         "type": "object",
         "properties": {
@@ -2707,6 +2810,10 @@
           "canAssign": {
             "type": "boolean"
           },
+          "assignees": {"type": "array", "description": "Выбор исполнителей при доступном назначении из письма", "items": {
+            "type": "object", "required": ["id", "display_name"],
+            "properties": {"id": {"type": "string", "format": "uuid"}, "display_name": {"type": "string"}}
+          }},
           "canReply": {
             "type": "boolean"
           },
@@ -2866,7 +2973,12 @@
               "null"
             ],
             "format": "date-time"
-          }
+          },
+          "result_files": {"type": "array", "description": "Доступно в карточке поручения", "items": {
+            "type": "object", "required": ["id", "filename", "size"], "properties": {
+              "id": {"type": "string", "format": "uuid"}, "filename": {"type": "string"}, "size": {"type": "integer", "minimum": 0}
+            }
+          }}
         },
         "required": [
           "id",

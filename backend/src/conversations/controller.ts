@@ -15,6 +15,8 @@ import { sendMessage } from './send.js';
 import { chatAttachmentCount, ChatUploadGuard, uploadPayload, type ChatAttachment } from './attachment.js';
 import { chatAttachmentStorage } from './attachment-storage.js';
 import { chatEvents } from './events.js';
+import { canStartDirectContact, contactDirectory } from '../staff/directory.js';
+import { channelMetadata } from './channel-management.js';
 
 function historyPosition(before: unknown, around: unknown) {
   if (before !== undefined && around !== undefined) throw new BadRequestException('Укажите одну позицию в истории');
@@ -25,21 +27,52 @@ function historyPosition(before: unknown, around: unknown) {
 export class ConversationsController {
   @Get('people')
   async people(@Req() request: IncomingMessage) {
-    await currentUser(request);
-    const { rows } = await db.query(
-      `SELECT u.id, u.display_name, u.permission_director AS director, EXISTS (SELECT 1 FROM zulip_identity z
-        WHERE z.user_id = u.id AND NOT z.revoke_pending AND z.credential <> '') AS chat_ready
-       FROM app_user u WHERE u.active AND NOT u.technician ORDER BY u.display_name, u.id`
-    );
-    return rows;
+    return contactDirectory((await currentUser(request)).id);
   }
 
   @Get('channels')
   async channels(@Req() request: IncomingMessage) {
     const user = await currentUser(request);
     const channels = await subscriptions(await individual(user.id));
+    const metadata = await channelMetadata(user.id, channels.map(channel => channel.stream_id));
     await currentUser(request);
-    return channels.map(({ stream_id, name, invite_only }) => ({ id: stream_id, name, private: invite_only }));
+    return channels.map(({ stream_id, name, invite_only }) => ({ id: stream_id, name, private: invite_only,
+      managed: metadata.has(stream_id), ...metadata.get(stream_id) }));
+  }
+
+  @Get('chat/direct/:id')
+  async direct(@Req() request: IncomingMessage, @Param('id') rawId: string) {
+    const user = await currentUser(request);
+    const target = uuid(rawId);
+    if (!await canStartDirectContact(user.id, target)) throw new NotFoundException();
+    const [credential, recipient] = await Promise.all([individual(user.id), individual(target)]);
+    const result = await history(credential, { recipients: [recipient.externalId] });
+    await currentUser(request);
+    if (!await canStartDirectContact(user.id, target)) throw new NotFoundException();
+    const latest = result.at(-1);
+    return latest ? messageView(latest, credential.externalId) : null;
+  }
+
+  @Post('chat/read-scope')
+  async readScope(@Req() request: IncomingMessage, @Body() input: unknown) {
+    const user = await currentUser(request);
+    const { channelId, anchor, topic } = fields(input, ['channelId', 'anchor', 'topic']);
+    if ((anchor === undefined) === (channelId === undefined) || (channelId === undefined && topic !== undefined)) {
+      throw new BadRequestException('Укажите беседу или канал');
+    }
+    const credential = await individual(user.id);
+    const recipients = anchor === undefined ? undefined : await directRecipients(numberId(anchor), credential);
+    const channel = channelId === undefined ? undefined : { id: numberId(channelId),
+      topic: topic === undefined || topic === '' ? topic : text(topic, 60).trim() };
+    if (channel) await requireSubscription(credential, channel.id);
+    let before: number | undefined;
+    for (;;) {
+      const unread = await history(credential, { channel, recipients, before, unread: true });
+      if (!unread.length) return { status: 'ok' };
+      await currentUser(request);
+      await addReadFlag(credential, unread.map(message => message.id));
+      before = unread[0].id;
+    }
   }
 
   @Get('chat/recent')
@@ -178,6 +211,12 @@ export class ConversationsController {
     }
     const ids = body.replyTo === undefined ? recipients.map(uuid) : recipients;
     if (new Set(ids).size !== ids.length) throw new BadRequestException('Получатели не должны повторяться');
+    const authorize = async () => {
+      await currentUser(request);
+      if (body.replyTo === undefined && !(await Promise.all(ids.map(id => canStartDirectContact(user.id, String(id))))).every(Boolean)) {
+        throw new NotFoundException('Один из получателей недоступен');
+      }
+    };
     const { rows } = await db.query<{ external_id: string }>(
       `SELECT z.external_id FROM zulip_identity z JOIN app_user u ON u.id = z.user_id
        WHERE ${body.replyTo === undefined ? 'u.id = ANY($1::uuid[])' : 'z.external_id = ANY($1::bigint[])'}
@@ -186,9 +225,9 @@ export class ConversationsController {
     if (rows.length !== ids.length) throw new NotFoundException('Один из получателей недоступен');
     const externalIds = rows.map(row => Number(row.external_id)).sort((a, b) => a - b);
     const others = externalIds.filter(id => id !== credential.externalId);
-    await currentUser(request);
+    await authorize();
     return sendMessage(user.id, credential, others.length ? others : externalIds, content, requestKey,
-      attachments && { attachments, authorize: () => currentUser(request) });
+      attachments && { attachments, authorize });
   }
 
   @Get('messages/:id/files/:index')

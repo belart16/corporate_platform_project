@@ -18,9 +18,10 @@ type Attachment = { id: number; filename: string };
 type Request = <T>(path: string, method?: string, data?: unknown) => Promise<T>;
 const endpoint = '/permissions';
 
-export function Permissions({ request, fail }: { request: Request; fail: (error: unknown) => void }) {
+export function Permissions({ personId, request, fail }: { personId?: string; request: Request; fail: (error: unknown) => void }) {
   const [catalog, setCatalog] = useState<Catalog>();
-  const [selected, setSelected] = useState('');
+  const [selection, setSelected] = useState('');
+  const selected = personId ?? selection;
   const [mode, setMode] = useState<'grant' | 'delegation'>();
   const [pendingRevoke, setPendingRevoke] = useState<{ path: string; operation: Operation; object?: string }>();
   const [busy, setBusy] = useState(false);
@@ -66,9 +67,9 @@ export function Permissions({ request, fail }: { request: Request; fail: (error:
   }
 
   return <section className="staff" aria-labelledby="permissions-title">
-    <h2 id="permissions-title">Права доступа</h2>
+    {personId ? <h4 id="permissions-title" className="sr-only">Права доступа</h4> : <h2 id="permissions-title">Права доступа</h2>}
     {(message || !catalog) && <Feedback>{message || 'Загрузка прав…'}</Feedback>}
-    {catalog && <label>Сотрудник<select value={selected} onChange={event => {
+    {catalog && !personId && <label>Сотрудник<select value={selected} onChange={event => {
       setSelected(event.target.value); setMode(undefined); setPendingRevoke(undefined); setMessage('');
     }}>
       <option value="">Выберите сотрудника</option>
@@ -76,6 +77,7 @@ export function Permissions({ request, fail }: { request: Request; fail: (error:
         {person.display_name}, {person.email}{person.active ? '' : ', заблокирован'}
       </option>)}
     </select></label>}
+    {catalog && personId && !employee && <Feedback tone="empty">Права сотрудника недоступны.</Feedback>}
     {catalog && employee && <div className="permission-card">
       <div className="staff-actions">
         <button type="button" disabled={busy || !employee.active} onClick={() => setMode('grant')}>Выдать право</button>

@@ -22,7 +22,7 @@ test('EN-008 боковая навигация, состояния и досту
   await expect(menu).toBeVisible();
   await expect(mailLabel).toHaveCSS('opacity', '0');
   const compact = (await main.boundingBox())!.x;
-  await expect(nav.getByRole('button', { name: 'Сотрудники' })).toHaveCount(0);
+  await expect(nav.getByRole('button', { name: 'Сотрудники' })).toBeVisible();
   await chat.hover();
   await expect(mailLabel).toHaveCSS('opacity', '1');
   expect((await main.boundingBox())!.x).toBe(compact);
@@ -71,4 +71,25 @@ test('EN-008 боковая навигация, состояния и досту
   await expect(main.getByRole('heading', { name: 'Входящая почта' })).toHaveClass('sr-only');
   await expect(main.getByText('Нет доступных писем.')).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
+
+test('EN-008 сотрудник открывает личный чат из справочника', async ({ page }) => {
+  const credentials = parseEnv(readFileSync('.env.integration', 'utf8'));
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/');
+  await page.getByLabel('Тестовая почта').fill('person-a@example.test');
+  await page.getByLabel('Пароль').fill(credentials.E00_PERSON_A_PASSWORD);
+  await page.getByRole('button', { name: 'Войти', exact: true }).click();
+  await page.getByRole('navigation', { name: 'Разделы' }).getByRole('button', { name: 'Сотрудники', exact: true }).click();
+  await page.getByRole('searchbox', { name: 'Поиск сотрудников' }).fill('person-b@example.test');
+  await page.getByRole('list', { name: 'Справочник сотрудников' })
+    .getByRole('button').filter({ hasText: 'person-b@example.test' }).click();
+  const card = page.getByRole('region', { name: 'Карточка сотрудника' });
+  await expect(card.getByRole('heading', { name: 'Исполнитель', exact: true })).toBeVisible();
+  await expect(card.getByRole('button', { name: 'Права доступа' })).toHaveCount(0);
+  const opened = page.waitForResponse(response => new URL(response.url()).pathname.startsWith('/api/v1/chat/direct/'));
+  await card.getByRole('button', { name: 'Написать' }).click();
+  expect((await opened).status()).toBe(200);
+  await expect(page.getByRole('heading', { name: 'Исполнитель', exact: true })).toBeVisible();
+  await expect(page.getByRole('textbox', { name: 'Сообщение' })).toBeVisible();
 });

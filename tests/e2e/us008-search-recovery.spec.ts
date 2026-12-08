@@ -141,11 +141,18 @@ test('US-008 поиск, непрочитанное и восстановлен�
     const offsetAfter = await pane.locator(`[data-message-id="${reading.id}"]`).evaluate(element =>
       element.getBoundingClientRect().top - element.closest('.chat-history')!.getBoundingClientRect().top);
     expect(Math.abs(offsetAfter - reading.offset)).toBeLessThanOrEqual(2);
-    await pane.getByRole('button', { name: 'Загрузить предыдущие' }).dispatchEvent('click');
+    await expect(pane.getByRole('button', { name: 'Загрузить предыдущие' })).toHaveCount(0);
+    const topReading = await pane.evaluate(element => {
+      element.scrollTop = 0;
+      const top = element.getBoundingClientRect().top;
+      const row = element.querySelector<HTMLElement>('[data-message-id]')!;
+      element.dispatchEvent(new Event('scroll'));
+      return {id: row.dataset.messageId, offset: row.getBoundingClientRect().top - top};
+    });
     await expect(pane.locator(`[data-message-id="${baseline}"]`)).toHaveCount(1);
-    const offsetAfterPaging = await pane.locator(`[data-message-id="${reading.id}"]`).evaluate(element =>
+    const offsetAfterPaging = await pane.locator(`[data-message-id="${topReading.id}"]`).evaluate(element =>
       element.getBoundingClientRect().top - element.closest('.chat-history')!.getBoundingClientRect().top);
-    expect(Math.abs(offsetAfterPaging - reading.offset)).toBeLessThanOrEqual(2);
+    expect(Math.abs(offsetAfterPaging - topReading.offset)).toBeLessThanOrEqual(2);
     const inputTop = await page.getByLabel('Сообщение', { exact: true }).evaluate(input => input.getBoundingClientRect().bottom);
     expect(inputTop).toBeLessThanOrEqual(await page.evaluate(() => innerHeight));
 

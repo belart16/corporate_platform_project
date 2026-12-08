@@ -24,23 +24,24 @@ test('US-003 / US-004 директор делегирует выдачу и от
   const delegateId = randomUUID();
   const recipientId = randomUUID();
   const outsiderId = randomUUID();
+  const unassignedId = randomUUID();
   const taskId = randomUUID();
   const otherTaskId = randomUUID();
   const password = randomUUID();
   const email = (id: string) => `acl-${id}@example.test`;
   const compose = ['--context', 'desktop-linux', 'compose', '-p', 'corp-e00', '--env-file', '.env',
     '--env-file', '.env.integration', '--env-file', '.env.runtime', '-f', 'compose.yaml', '-f', 'compose.real.yaml'];
-  function fixture(sql: string, sourceId?: string) {
-    execFileSync('docker', [...compose, 'exec', '-T', 'worker', 'node', '--input-type=module', '-e', `
+  function fixture(sql: string, sourceId?: string, previousDepartmentId?: string | null) {
+    return execFileSync('docker', [...compose, 'exec', '-T', 'worker', 'node', '--input-type=module', '-e', `
       import { readFileSync } from 'node:fs';
       import { db, transaction } from './backend/dist/db.js';
       import { hashPassword } from './backend/dist/auth/crypto.js';
-      const { departments, users, password, tasks, sourceId } = JSON.parse(readFileSync(0, 'utf8'));
+      const { departments, users, password, tasks, sourceId, previousDepartmentId } = JSON.parse(readFileSync(0, 'utf8'));
       try { await transaction(async client => { ${sql} }); } finally { await db.end(); }
-    `], { input: JSON.stringify({ departments: [departmentId, otherDepartmentId], password, sourceId,
+    `], { encoding: 'utf8', input: JSON.stringify({ departments: [departmentId, otherDepartmentId], password, sourceId, previousDepartmentId,
       tasks: [[taskId, recipientId, departmentId], [otherTaskId, outsiderId, otherDepartmentId]], users: [
       [delegateId, email(delegateId), departmentId, 'head'], [recipientId, email(recipientId), departmentId, 'employee'],
-      [outsiderId, email(outsiderId), otherDepartmentId, 'employee']
+      [outsiderId, email(outsiderId), otherDepartmentId, 'employee'], [unassignedId, email(unassignedId), null, 'employee']
     ] }), timeout: 25_000 });
   }
   const login = async (api: APIRequestContext, email: string, password: string) => {
@@ -61,6 +62,78 @@ test('US-003 / US-004 директор делегирует выдачу и от
     await login(recipient, email(recipientId), password);
     expect((await tech.get(endpoint)).status()).toBe(403);
     expect((await delegate.get(endpoint)).status()).toBe(403);
+
+    await test.step('охват справочника меняют директор и техадмин независимо от бизнес-прав', async () => {
+      const path = `/api/v1/contact-scope/${delegateId}`;
+      const shown = { departmentId: otherDepartmentId, visible: true };
+      expect((await recipient.get(path)).status()).toBe(403);
+      expect((await delegate.post(path, { data: shown })).status()).toBe(403);
+      const contacts = async (api: APIRequestContext) => {
+        const response = await api.get('/api/v1/people');
+        expect(response.status()).toBe(200);
+        return (await response.json() as { id: string }[]).map(person => person.id);
+      };
+      expect(await contacts(delegate)).toContain(recipientId);
+      expect(await contacts(delegate)).not.toContain(outsiderId);
+      expect(await contacts(director)).toContain(outsiderId);
+      expect(await contacts(tech)).toEqual([]);
+      const unassigned = await playwright.request.newContext({ baseURL: site.origin, extraHTTPHeaders: { Origin: site.origin } });
+      try {
+        await login(unassigned, email(unassignedId), password);
+        expect(await contacts(unassigned)).toEqual([unassignedId]);
+      } finally { await unassigned.dispose(); }
+      expect((await director.get(path)).status()).toBe(200);
+      expect((await director.post(path, { data: shown })).status()).toBe(201);
+      expect(await contacts(delegate)).toContain(outsiderId);
+      expect((await tech.post(path, { data: { ...shown, visible: false } })).status()).toBe(201);
+      expect(await contacts(delegate)).not.toContain(outsiderId);
+      expect((await tech.get(endpoint)).status()).toBe(403);
+    });
+
+    await test.step('охват запрещает новый личный контакт и сохраняет доступ к прежней переписке', async () => {
+      const sender = await playwright.request.newContext({ baseURL: site.origin, extraHTTPHeaders: { Origin: site.origin } });
+      try {
+        await login(sender, 'person-a@example.test', env.E00_PERSON_A_PASSWORD);
+        const { id: senderId } = await (await sender.get('/api/v1/me')).json();
+        const { id: targetId, department_id: previousDepartmentId } = JSON.parse(fixture(`
+          const { rows: [target] } = await client.query(
+            "SELECT id, department_id FROM app_user WHERE email = 'person-b@example.test' AND active FOR UPDATE"
+          );
+          await client.query('UPDATE app_user SET department_id = $1 WHERE id = $2', [departments[1], target.id]);
+          console.log(JSON.stringify(target));
+        `)) as { id: string; department_id: string | null };
+        const path = `/api/v1/contact-scope/${senderId}`;
+        const scope = { departmentId: otherDepartmentId, visible: true };
+        const direct = `/api/v1/chat/direct/${targetId}`;
+        const send = { recipientId: targetId, content: 'Проверка охвата ' + randomUUID() };
+        try {
+          expect((await sender.get(direct)).status()).toBe(404);
+          expect((await sender.post('/api/v1/messages', { data: send })).status()).toBe(404);
+          expect((await director.post(path, { data: scope })).status()).toBe(201);
+          const opened = await sender.get(direct);
+          expect(opened.status()).toBe(200);
+          const prior = await opened.json();
+          expect(prior === null || Number.isSafeInteger(prior.id)).toBe(true);
+          const sent = await sender.post('/api/v1/messages', { data: send });
+          expect(sent.status()).toBe(201);
+          const { id: anchor } = await sent.json();
+          expect((await tech.post(path, { data: { ...scope, visible: false } })).status()).toBe(201);
+          expect((await sender.get(direct)).status()).toBe(404);
+          expect((await sender.get(`/api/v1/messages/${anchor}`)).status()).toBe(200);
+          expect((await sender.post('/api/v1/messages', {
+            data: { replyTo: anchor, content: 'Ответ после отзыва охвата ' + randomUUID() }
+          })).status()).toBe(201);
+        } finally {
+          try { await director.post(path, { data: { ...scope, visible: false } }); }
+          finally {
+            fixture(`
+              await client.query("UPDATE app_user SET department_id = $1 WHERE email = 'person-b@example.test'",
+                [previousDepartmentId]);
+            `, undefined, previousDepartmentId);
+          }
+        }
+      } finally { await sender.dispose(); }
+    });
 
     const catalog = await director.get(endpoint);
     expect(catalog.status()).toBe(200);
@@ -85,7 +158,15 @@ test('US-003 / US-004 директор делегирует выдачу и от
     await expect(directorPage.getByRole('checkbox', { name: 'Закрепить меню на широком экране' })).toBeVisible();
     await expect(directorPage.getByRole('button', { name: 'Учётные записи' })).toHaveCount(0);
     await directorPage.getByRole('navigation', { name: 'Разделы' }).getByRole('button', { name: 'Сотрудники' }).click();
-    await directorPage.getByRole('combobox', { name: 'Сотрудник', exact: true }).selectOption(delegateId, { timeout: 10_000 });
+    await directorPage.getByRole('list', { name: 'Справочник сотрудников' })
+      .getByRole('button').filter({ hasText: email(delegateId) }).click();
+    const contactScope = directorPage.getByText('Видимость справочника', { exact: true });
+    await contactScope.click();
+    const additionalDepartment = directorPage.getByRole('checkbox', { name: 'T-012 ' + otherDepartmentId });
+    await expect(additionalDepartment).toBeVisible();
+    expect((await additionalDepartment.boundingBox())!.width).toBeLessThan(40);
+    await contactScope.click();
+    await directorPage.getByRole('button', { name: 'Права доступа', exact: true }).click();
     await directorPage.getByRole('button', { name: 'Делегировать выдачу прав' }).click();
     await directorPage.getByLabel('Подразделение получателей').selectOption(departmentId);
     await directorPage.getByLabel('Общий ящик').selectOption(groupId);
@@ -98,9 +179,11 @@ test('US-003 / US-004 директор делегирует выдачу и от
     await delegatePage.goto('/');
     const delegateNavigation = delegatePage.getByRole('navigation', { name: 'Разделы' });
     await delegateNavigation.getByRole('button', { name: 'Сотрудники', exact: true }).click();
+    await delegatePage.getByRole('button', { name: 'Делегированные права', exact: true }).click();
     await expect(delegatePage.getByRole('heading', { name: 'Права доступа' })).toBeVisible();
     await expect(delegatePage.getByRole('button', { name: 'Учётные записи' })).toHaveCount(0);
     expect((await delegateCatalog.json()).people).not.toContainEqual(expect.objectContaining({ id: outsiderId }));
+    expect((await delegate.get(`/api/v1/contact-scope/${recipientId}`)).status()).toBe(403);
     expect((await delegate.post(`${endpoint}/delegations`, { data: { ...scope, userId: recipientId } })).status()).toBe(403);
     for (const data of [{ ...grant, userId: delegateId }, { ...grant, userId: outsiderId }, { ...grant, userId: directorId },
       { ...grant, groupId: otherGroup }, { ...grant, operation: 'mail_reply' }]) {
@@ -155,8 +238,9 @@ test('US-003 / US-004 директор делегирует выдачу и от
     await expect(directorPage.getByRole('status')).toHaveText('Назначение отозвано');
     expect((await delegate.get(endpoint)).status()).toBe(403);
     expect(await (await delegate.get('/api/v1/me')).json()).toMatchObject({ can_manage_permissions: false });
-    await expect(delegateNavigation.getByRole('button', { name: 'Сотрудники', exact: true })).toHaveCount(0);
-    await expect(delegateNavigation.getByRole('button', { name: 'Чаты', exact: true })).toHaveAttribute('aria-current', 'page');
+    await expect(delegateNavigation.getByRole('button', { name: 'Сотрудники', exact: true })).toHaveAttribute('aria-current', 'page');
+    await expect(delegatePage.getByRole('button', { name: 'Делегированные права' })).toHaveCount(0);
+    await expect(delegatePage.getByRole('heading', { name: 'Права доступа' })).toHaveCount(0);
     expect((await delegate.post(`${endpoint}/grants/${secondGrant}/revoke`)).status()).toBe(403);
     expect((await recipient.get(articleUrl)).status()).toBe(200);
     expect((await director.post(`${endpoint}/grants/${secondGrant}/revoke`)).status()).toBe(201);
@@ -279,7 +363,9 @@ test('US-003 директор открывает выдачу прав и дел
   await page.getByRole('button', { name: 'Войти', exact: true }).click();
   await page.getByRole('button', { name: 'Открыть меню' }).click();
   await page.getByRole('navigation', { name: 'Разделы' }).getByRole('button', { name: 'Сотрудники' }).click();
-  await page.getByRole('combobox', { name: 'Сотрудник', exact: true }).selectOption({ label: 'Исполнитель, person-b@example.test' }, { timeout: 10_000 });
+  await page.getByRole('list', { name: 'Справочник сотрудников' })
+    .getByRole('button').filter({ hasText: 'person-b@example.test' }).click();
+  await page.getByRole('button', { name: 'Права доступа', exact: true }).click();
   await page.getByRole('button', { name: 'Выдать право', exact: true }).click();
   await expect(page.getByLabel('Общий ящик')).toBeVisible();
   await page.getByRole('button', { name: 'Делегировать выдачу прав', exact: true }).click();

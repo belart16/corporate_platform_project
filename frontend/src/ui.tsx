@@ -20,6 +20,7 @@ const icons = {
   search: 'M15 15l4.5 4.5M17 11a6 6 0 1 1-12 0 6 6 0 0 1 12 0Z',
   pin: 'm15 4 5 5-4 3v3l-2 2-3-3-5 5m5-5-3-3 2-2h3l2-5Z',
   lock: 'M6 10h12a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1Zm2 0V7a4 4 0 0 1 8 0v3m-4 4v2',
+  more: 'M5 12h.1m6.9 0h.1m6.9 0h.1',
 };
 
 export function Icon({ name }: { name: keyof typeof icons }) {
