@@ -1200,21 +1200,31 @@
     },
     "/api/v1/tasks": {
       "get": {
-        "summary": "Список доступных поручений",
+        "summary": "Список доступных поручений с приоритетом ожидающих результата",
+        "description": "Поиск и фильтры применяются до разбиения списка. Без page возвращается массив первых 50 строк по выбранным параметрам.",
+        "parameters": [
+          {"name": "page", "in": "query", "schema": {"type": "integer", "minimum": 1}},
+          {"name": "scope", "in": "query", "schema": {"type": "string", "enum": ["mine", "set", "all"], "default": "all"}},
+          {"name": "q", "in": "query", "schema": {"type": "string", "maxLength": 200}, "description": "Поиск по инструкции и именам участников"},
+          {"name": "overdue", "in": "query", "schema": {"type": "string", "enum": ["true"]}},
+          {"name": "sort", "in": "query", "schema": {"type": "string", "enum": ["soon", "late"], "default": "soon"}, "description": "Порядок сроков внутри каждой группы состояния"}
+        ],
         "responses": {
           "200": {
             "description": "Запрос выполнен",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/Task"
-                  }
-                }
+                "schema": {"oneOf": [
+                  {"type": "array", "maxItems": 50, "items": {"$ref": "#/components/schemas/Task"}},
+                  {"type": "object", "required": ["items", "hasMore"], "properties": {
+                    "items": {"type": "array", "maxItems": 50, "items": {"$ref": "#/components/schemas/Task"}},
+                    "hasMore": {"type": "boolean"}
+                  }}
+                ]}
               }
             }
           },
+          "400": {"description": "Неверные параметры списка поручений"},
           "401": {
             "description": "Требуется активная сессия",
             "content": {
@@ -1611,10 +1621,12 @@
                       "task_id": {
                         "type": "string",
                         "format": "uuid"
-                      }
+                      },
+                      "summary": {"type": "string", "maxLength": 160},
+                      "created_at": {"type": "string", "format": "date-time"}
                     },
                     "required": [
-                      "task_id"
+                      "task_id", "summary", "created_at"
                     ],
                     "additionalProperties": false
                   }
@@ -2959,7 +2971,7 @@
               "type": "integer",
               "minimum": 1
             },
-            "maxItems": 20
+            "description": "Выбранные идентификаторы вложений только из исходного письма"
           }
         },
         "required": [

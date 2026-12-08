@@ -321,12 +321,19 @@ test('US-003 / US-004 директор делегирует выдачу и от
       fixture(`
         await client.query('INSERT INTO notification (task_id, recipient_id) VALUES ($1, $2)', tasks[0].slice(0, 2));
       `);
-      expect(await (await recipient.get('/api/v1/notifications')).json()).toEqual([{ task_id: taskId }]);
+      expect(await (await recipient.get('/api/v1/notifications')).json()).toEqual([
+        { task_id: taskId, summary: 'T-012', created_at: expect.any(String) }
+      ]);
+      expect(await (await recipient.get('/api/v1/tasks?page=1&scope=mine&q=T-012')).json()).toMatchObject({
+        items: [{ id: taskId }], hasMore: false
+      });
+      expect(await (await recipient.get('/api/v1/tasks?page=2&scope=mine&q=T-012')).json()).toEqual({ items: [], hasMore: false });
       fixture(`
         await client.query('UPDATE task SET assignee_id = $1 WHERE id = $2 AND assignee_id = $3',
           [users[0][0], tasks[0][0], tasks[0][1]]);
       `);
       expect(await (await recipient.get('/api/v1/notifications')).json()).toEqual([]);
+      expect(await (await recipient.get('/api/v1/tasks?page=1&scope=mine&q=T-012')).json()).toEqual({ items: [], hasMore: false });
       expect(await (await recipient.get(`/api/v1/tasks/${taskId}`)).json()).toMatchObject({ source_id: null });
       expect((await recipient.get(articleUrl)).status()).toBe(404);
       expect((await recipient.post(`/api/v1/tasks/${taskId}/result`, { data: { result: 'Синтетический результат' } })).status()).toBe(404);

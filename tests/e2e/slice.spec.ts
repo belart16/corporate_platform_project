@@ -107,7 +107,17 @@ test('EN-004 письмо → поручение → уведомление → 
   await expect(cPage.getByText('Проверить синтетический расчёт', { exact: true })).toHaveCount(0);
   const bPage = await b.context.newPage();
   await bPage.goto('/');
-  await bPage.getByRole('button', { name: 'Открыть последнее уведомление' }).click();
+  const bell = bPage.getByRole('button', { name: 'Уведомления', exact: true });
+  const notifications = bPage.getByRole('region', { name: 'Уведомления', exact: true });
+  await bell.click();
+  await expect(notifications).toBeVisible();
+  await expect(bPage.getByRole('heading', { name: 'Чаты', exact: true })).toBeVisible();
+  expect(new URL(bPage.url()).searchParams.has('task')).toBe(false);
+  await bPage.keyboard.press('Escape');
+  await expect(notifications).toBeHidden();
+  await expect(bell).toBeFocused();
+  await bell.click();
+  await notifications.locator(`[data-task-id="${task}"]`).click();
   await test.step('Два поручения из одного письма показывают разные выбранные файлы', async () => {
     const second = await a.api.post('/api/v1/tasks', {
       headers: { 'Idempotency-Key': randomUUID() },

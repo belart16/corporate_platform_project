@@ -1,5 +1,5 @@
 import { BadRequestException, Body, ConflictException, Controller, ForbiddenException, Get, Headers, Injectable, NotFoundException,
-  Param, Post, Req, Res, UploadedFiles, UseGuards, UseInterceptors, type CanActivate, type ExecutionContext } from '@nestjs/common';
+  Param, Post, Query, Req, Res, UploadedFiles, UseGuards, UseInterceptors, type CanActivate, type ExecutionContext } from '@nestjs/common';
 import { FilesInterceptor } from '@nestjs/platform-express';
 import { createHash, randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
@@ -27,6 +27,7 @@ const visible = `(creator_id = $1 OR assignee_id = $1 OR EXISTS (
   WHERE g.user_id = $1 AND g.operation = 'department_tasks' AND g.revoked_at IS NULL
     AND u.active AND u.staff_role = 'head' AND u.department_id = g.department_id AND g.department_id = task.department_id
 ))`;
+const taskPageSize = 50;
 
 const taskUploadOptions = { storage: chatAttachmentStorage, limits: {
   fileSize: chatAttachmentLimit + 1, files: chatAttachmentCount, fields: 1, fieldSize: 32_000, parts: chatAttachmentCount + 2
@@ -63,11 +64,26 @@ export class TasksController {
   }
 
   @Get('tasks')
-  async list(@Req() request: IncomingMessage) {
+  async list(@Req() request: IncomingMessage, @Query('page') rawPage?: string, @Query('scope') scope = 'all',
+    @Query('q') query?: string, @Query('overdue') overdue?: string, @Query('sort') sort = 'soon') {
     const user = await currentUser(request);
-    return (await db.query(
-      `SELECT ${view} FROM task WHERE ${visible} ORDER BY due_at LIMIT 50`, [user.id]
-    )).rows;
+    if (!['mine', 'set', 'all'].includes(scope) || !['soon', 'late'].includes(sort) ||
+        (overdue !== undefined && overdue !== 'true')) throw new BadRequestException('Неверные параметры списка поручений');
+    const search = query === undefined ? null : text(query, 200).trim();
+    const offset = rawPage === undefined ? 0 : (numberId(rawPage) - 1) * taskPageSize;
+    if (!Number.isSafeInteger(offset)) throw new BadRequestException('Неверный номер страницы');
+    const direction = sort === 'late' ? 'DESC' : 'ASC';
+    const { rows } = await db.query(`SELECT ${view} FROM task WHERE ${visible}
+      AND ($2 = 'all' OR $2 = 'mine' AND assignee_id = $1 OR $2 = 'set' AND creator_id = $1)
+      AND (NOT $3::boolean OR (result_at IS NULL AND result IS NULL AND due_at < now()))
+      AND ($4::text IS NULL OR strpos(lower(instruction), lower($4)) > 0 OR EXISTS (
+        SELECT 1 FROM app_user person WHERE person.id IN (task.creator_id, task.assignee_id)
+        AND strpos(lower(person.display_name), lower($4)) > 0
+      ))
+      ORDER BY CASE WHEN result_at IS NOT NULL OR result IS NOT NULL THEN 2 WHEN due_at < now() THEN 1 ELSE 0 END,
+        due_at ${direction}, task.id
+      LIMIT $5 OFFSET $6`, [user.id, scope, overdue === 'true', search, taskPageSize + Number(rawPage !== undefined), offset]);
+    return rawPage === undefined ? rows : { items: rows.slice(0, taskPageSize), hasMore: rows.length > taskPageSize };
   }
 
   @Get('tasks/:id')
@@ -136,13 +152,14 @@ export class TasksController {
       throw new BadRequestException('Укажите срок');
     }
     const attachmentIds = body.attachmentIds ?? [];
-    if (!Array.isArray(attachmentIds) || attachmentIds.length > 20 || (!source && attachmentIds.length)) {
+    if (!Array.isArray(attachmentIds) || (!source && attachmentIds.length)) {
       throw new BadRequestException('Укажите разрешённые вложения');
     }
     const selected = [...new Set(attachmentIds.map(numberId))].sort((a, b) => a - b);
     if (source) {
       const { article } = await readSource(source);
-      if (selected.some(id => !article.attachments.some(file => file.id === id))) throw new NotFoundException();
+      const available = new Set(article.attachments.map(file => file.id));
+      if (selected.some(id => !available.has(id))) throw new NotFoundException();
     }
     const files = await taskUploads(body.filenames ?? [], uploads);
     const hash = createHash('sha256').update(JSON.stringify([source?.id ?? null, assignee, instruction, due, selected]));
@@ -224,8 +241,9 @@ export class TasksController {
   async notifications(@Req() request: IncomingMessage) {
     const user = await currentUser(request);
     return (await db.query(
-      `SELECT n.task_id FROM notification n JOIN task t ON t.id = n.task_id AND t.assignee_id = n.recipient_id
-       WHERE n.recipient_id = $1 ORDER BY n.created_at DESC LIMIT 50`, [user.id]
+      `SELECT n.task_id, left(t.instruction, 160) AS summary, n.created_at
+       FROM notification n JOIN task t ON t.id = n.task_id AND t.assignee_id = n.recipient_id
+       WHERE n.recipient_id = $1 ORDER BY n.created_at DESC, n.task_id DESC LIMIT 50`, [user.id]
     )).rows;
   }
 }

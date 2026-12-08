@@ -118,7 +118,8 @@ button.fjord-mail-row:focus-visible, button.fjord-task-row:focus-visible, .fjord
 .fjord-task-person, .fjord-task-deadline { font-size: var(--type-small); font-weight: 400; }
 .fjord-task-person small, .fjord-task-deadline small { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; }
 .fjord-task-late .badge { background: var(--error-bg); color: var(--error-ink); }
-.fjord-task-list-total { margin: 0; padding: var(--space-2) var(--space-4); color: var(--muted); font-size: var(--type-small); }
+.fjord-task-pages { display: flex; align-items: center; flex-wrap: wrap; justify-content: center; gap: var(--space-2);
+  font-size: var(--type-small); color: var(--muted); }
 .panel.fjord-task-detail { padding: 0; overflow: hidden; }
 .fjord-task-detail-actions .icon-button, .fjord-mail-actions .icon-button { margin-inline-start: auto; }
 .fjord-task-create { margin-inline-start: auto; }

@@ -69,30 +69,31 @@ test('EN-008 «Фьорд»: рабочее письмо, мобильный в�
     await taskForm.getByLabel('Исполнитель').selectOption({ label: 'Исполнитель' });
     const title = 'Проверка представления поручения ' + randomUUID();
     await taskForm.getByLabel('Инструкция').fill(title);
-    const existing = await b.request.get('/api/v1/tasks');
-    expect(existing.ok()).toBe(true);
-    // The endpoint returns the nearest 50 deadlines, so anchor the synthetic task inside that window.
-    const deadlines = (await existing.json()).map((item: { due_at: string }) => Date.parse(item.due_at));
-    const first = Math.min(Date.now(), ...deadlines);
-    await taskForm.getByLabel('Срок').fill(new Date(first - 86_400_000).toISOString().slice(0, 16));
-    await taskForm.getByLabel('reference.txt').check();
-    expect(await taskForm.getByLabel('unshared.txt').isChecked()).toBe(false);
+    await taskForm.getByLabel('Срок').fill(new Date(Date.now() + 30 * 86_400_000).toISOString().slice(0, 16));
+    await expect(taskForm.getByLabel('reference.txt')).toBeChecked();
+    await expect(taskForm.getByLabel('unshared.txt')).toBeChecked();
+    await taskForm.getByLabel('unshared.txt').uncheck();
     await taskForm.getByLabel('Файлы поручения', { exact: true }).setInputFiles({
       name: 'Сверка.csv', mimeType: 'text/csv', buffer: Buffer.from('строка,дата')
     });
+    const executor = await b.newPage();
+    await executor.goto('/');
+    const initialList = executor.waitForResponse(item => new URL(item.url()).pathname === '/api/v1/tasks');
+    await executor.getByRole('navigation', { name: 'Разделы' }).getByRole('button', { name: 'Поручения', exact: true }).click();
+    expect((await initialList).ok()).toBe(true);
+    const taskList = executor.getByRole('region', { name: 'Список поручений' });
+    const listedTask = taskList.getByRole('button', { name: new RegExp(title) });
+    await expect(listedTask).toHaveCount(0);
     await taskForm.getByRole('button', { name: 'Назначить поручение' }).click();
     await expect(page.getByRole('heading', { name: title })).toBeVisible();
     const task = new URL(page.url()).searchParams.get('task');
     expect(task).toBeTruthy();
 
-    const executor = await b.newPage();
-    await executor.goto('/');
-    await executor.getByRole('navigation', { name: 'Разделы' }).getByRole('button', { name: 'Поручения', exact: true }).click();
     await expect(executor.getByRole('button', { name: 'Назначено мне' })).toHaveAttribute('aria-pressed', 'true');
+    await expect(listedTask).toBeVisible({ timeout: 15_000 });
+    await expect(listedTask).toContainText('Ожидает результата');
     const taskSearch = executor.getByRole('searchbox', { name: 'Поиск по поручениям' });
     await taskSearch.fill(title);
-    const taskList = executor.getByRole('region', { name: 'Список поручений' });
-    const listedTask = taskList.getByRole('button', { name: new RegExp(title) });
     await expect(listedTask).toBeVisible();
     await listedTask.click();
     const taskHeading = executor.getByRole('heading', { name: title });

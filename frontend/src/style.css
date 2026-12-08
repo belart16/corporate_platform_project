@@ -45,6 +45,17 @@ a { color: var(--accent-ink); text-underline-offset: .2em; }
 .account-summary { display: flex; align-items: center; gap: .625rem; padding: .625rem; overflow-wrap: anywhere; }
 .account-summary strong { min-width: 0; }
 .account-links { display: grid; border-top: 1px solid var(--line); padding-top: .3125rem; }
+.notice-panel { width: min(23rem, calc(100vw - 1.5rem)); padding: var(--space-2); overflow: hidden; }
+.notice-panel h2 { font-size: 1rem; margin: 0; padding: var(--space-2); }
+.notice-panel > p { margin: 0; padding: var(--space-2); }
+.notice-panel ul { list-style: none; margin: 0; padding: 0; max-height: min(65dvh, 30rem); }
+.notice-panel li + li { border-block-start: 1px solid var(--line); }
+.notice-panel button { display: grid; justify-content: stretch; justify-items: start; width: 100%; gap: var(--space-1); text-align: start;
+  background: transparent; color: var(--text); overflow-wrap: anywhere; }
+.notice-panel button:enabled:hover { background: var(--quiet); }
+.notice-panel button:focus-visible { outline-offset: -3px; }
+.notice-panel .notice-summary { white-space: pre-wrap; }
+.notice-panel time { font-weight: 400; }
 .workspace-main { grid-area: 2 / 2; display: flex; flex-direction: column;
   min-width: 0; min-height: 0; padding: var(--space-6) var(--workspace-gutter);
   border-inline-start: 1px solid var(--line);

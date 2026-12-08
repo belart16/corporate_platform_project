@@ -12,6 +12,7 @@ type Task = { id: string; creator_id: string; assignee_id: string; creator_name?
   source_id: string | null; instruction: string; due_at: string; result: string | null; result_at: string | null;
   result_files?: TaskFile[]; instruction_files?: TaskFile[] };
 type Notice = { task_id: string };
+type TaskPage = { items: Task[]; hasMore: boolean };
 type TaskScope = 'mine' | 'set' | 'all';
 type MailAction = 'assign' | 'reply';
 const dateFormat = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'short', year: 'numeric' });
@@ -91,7 +92,7 @@ function TaskFields({ people, article, files, change, disabled }: { people: Pers
     <label>Срок<input type="datetime-local" name="dueAt" required disabled={disabled} /></label>
     {!!article?.files.length && <fieldset><legend>Материалы для исполнителя</legend>
       {article.files.map(file => <label className="check" key={file.id}>
-        <input type="checkbox" name="files" value={file.id} disabled={disabled} />{file.filename}
+        <input type="checkbox" name="files" value={file.id} defaultChecked disabled={disabled} />{file.filename}
       </label>)}
     </fieldset>}
     <TaskFilePicker label="Файлы поручения" files={files} change={change} disabled={disabled} />
@@ -300,9 +301,10 @@ export function Tasks({ id, user, people = [], openTask, notices, fail, request,
   id: string | null; user: Person; people?: Person[]; openTask: (id?: string) => void; notices: Notice[];
   fail: (error: unknown) => void; request: Request; canCreate: boolean;
 }) {
-  const [tasks, setTasks] = useState<Task[]>();
+  const [loaded, setLoaded] = useState<{ path: string; data: TaskPage | null }>();
   const [opened, setOpened] = useState<{ id: string; task?: Task }>();
   const [scope, setScope] = useState<TaskScope>();
+  const [page, setPage] = useState(1);
   const [query, setQuery] = useState('');
   const [overdue, setOverdue] = useState(false);
   const [latestFirst, setLatestFirst] = useState(false);
@@ -312,6 +314,14 @@ export function Tasks({ id, user, people = [], openTask, notices, fail, request,
   const taskScroll = useRef<HTMLDivElement>(null);
   const selectionPosition = useRef<{ id: string; top: number } | undefined>(undefined);
   const now = Date.now();
+  const newestNotice = notices[0]?.task_id;
+  const search = query.trim();
+  const activeScope = scope ?? 'mine';
+  const params = new URLSearchParams({ page: String(page), scope: activeScope, sort: latestFirst ? 'late' : 'soon' });
+  if (search) params.set('q', search);
+  if (overdue) params.set('overdue', 'true');
+  const tasksPath = '/tasks?' + params;
+  const taskPage = loaded?.path === tasksPath ? loaded.data : undefined;
 
   useLayoutEffect(() => {
     const scroll = taskScroll.current;
@@ -324,15 +334,18 @@ export function Tasks({ id, user, people = [], openTask, notices, fail, request,
     if (id !== position.id) selectionPosition.current = undefined;
   }, [id]);
 
+  useLayoutEffect(() => { if (taskScroll.current) taskScroll.current.scrollTop = 0; }, [tasksPath]);
+
   useEffect(() => {
     let active = true;
-    void request<Task[]>('/tasks').then(items => {
+    void request<TaskPage>(tasksPath).then(data => {
       if (!active) return;
-      setTasks(items);
-      setScope(current => current ?? (items.some(task => task.assignee_id === user.id) ? 'mine' : 'all'));
-    }).catch(error => { if (active) { setTasks([]); fail(error); } });
+      setLoaded({ path: tasksPath, data });
+      if (page > 1 && data.items.length === 0) setPage(1);
+      if (page === 1 && !search && !overdue) setScope(current => current ?? (data.items.length ? 'mine' : 'all'));
+    }).catch(error => { if (active) { setLoaded({ path: tasksPath, data: null }); fail(error); } });
     return () => { active = false; };
-  }, [user.id, request, fail, taskRevision]);
+  }, [tasksPath, page, search, overdue, request, fail, taskRevision, newestNotice]);
 
   useEffect(() => { if (!canCreate) setCreating(false); }, [canCreate]);
 
@@ -349,17 +362,11 @@ export function Tasks({ id, user, people = [], openTask, notices, fail, request,
   names.set(user.id, user.display_name);
   function creator(task: Task) { return task.creator_name || names.get(task.creator_id); }
   function assignee(task: Task) { return task.assignee_name || names.get(task.assignee_id); }
-  const search = query.trim().toLocaleLowerCase('ru-RU');
-  const filtered = tasks?.filter(task =>
-    (scope !== 'mine' || task.assignee_id === user.id) && (scope !== 'set' || task.creator_id === user.id) &&
-    (!overdue || taskState(task, now) === 'Просрочено') &&
-    [task.instruction, creator(task), assignee(task)].some(value => value?.toLocaleLowerCase('ru-RU').includes(search))
-  ).sort((left, right) => (Date.parse(left.due_at) - Date.parse(right.due_at)) * (latestFirst ? -1 : 1));
   const task = opened?.id === id ? opened.task : undefined;
 
   function updateTask(value: Task) {
     setOpened(current => current?.id === value.id ? { id: value.id, task: value } : current);
-    setTasks(items => items?.map(item => item.id === value.id ? { ...item, ...value } : item));
+    setTaskRevision(value => value + 1);
   }
 
   function selectTask(itemId: string, button: HTMLButtonElement) {
@@ -377,26 +384,28 @@ export function Tasks({ id, user, people = [], openTask, notices, fail, request,
     <section ref={list} className="fjord-task-main" aria-label="Список поручений">
       <div className="fjord-tabs" role="group" aria-label="Категории поручений">
         {scopes.map(item => <button type="button" className="secondary" key={item.id}
-          aria-pressed={(scope ?? 'all') === item.id} onClick={() => setScope(item.id)}>{item.label}</button>)}
+          aria-pressed={activeScope === item.id} onClick={() => { setScope(item.id); setPage(1); }}>{item.label}</button>)}
         {canCreate && <button className="fjord-task-create" type="button" onClick={() => setCreating(true)}>
           <Icon name="plus" />Создать поручение</button>}
       </div>
       <div className="fjord-task-tools">
-        <SearchField label="Поиск по поручениям" value={query} onChange={event => setQuery(event.target.value)} />
-        <label className="check"><input type="checkbox" checked={overdue} onChange={event => setOverdue(event.target.checked)} />Просроченные</label>
+        <SearchField label="Поиск по поручениям" maxLength={200} value={query} onChange={event => { setQuery(event.target.value); setPage(1); }} />
+        <label className="check"><input type="checkbox" checked={overdue} onChange={event => {
+          setOverdue(event.target.checked); setPage(1);
+        }} />Просроченные</label>
         <label className="fjord-task-sort"><span className="sr-only">Сортировка по сроку</span>
-          <select value={latestFirst ? 'late' : 'soon'} onChange={event => setLatestFirst(event.target.value === 'late')}>
+          <select value={latestFirst ? 'late' : 'soon'} onChange={event => { setLatestFirst(event.target.value === 'late'); setPage(1); }}>
             <option value="soon">Сначала ближайшие сроки</option><option value="late">Сначала поздние сроки</option>
           </select>
         </label>
       </div>
       <div ref={taskScroll} className="panel pane-scroll fjord-task-list">
-        {!tasks ? <Feedback>Загрузка поручений…</Feedback> : !filtered?.length ?
-          <Feedback tone="empty">{tasks.length ? 'Поручения по выбранным параметрам не найдены.' : 'Нет доступных поручений.'}</Feedback> : <>
+        {taskPage === undefined ? <Feedback>Загрузка поручений…</Feedback> : taskPage && (taskPage.items.length === 0 ?
+          <Feedback tone="empty">{search || overdue ? 'Поручения по выбранным параметрам не найдены.' : 'Нет доступных поручений.'}</Feedback> : <>
             <div className="fjord-task-grid fjord-task-list-head" aria-hidden="true">
               <span>Поручение</span><span>Статус</span><span>Кто поручил</span><span>Кому поручено</span><span>Срок</span>
             </div>
-            <ul>{filtered.map(item => <li key={item.id}>
+            <ul>{taskPage.items.map(item => <li key={item.id}>
               <button type="button" className="fjord-task-grid fjord-task-row" data-item-id={item.id}
                 aria-current={item.id === id ? 'true' : undefined} onClick={event => selectTask(item.id, event.currentTarget)}>
                 <span className="fjord-task-title"><strong>{item.instruction}</strong>
@@ -408,9 +417,13 @@ export function Tasks({ id, user, people = [], openTask, notices, fail, request,
                 <span className="fjord-task-deadline"><small>Срок</small><DateTime value={item.due_at} /></span>
               </button>
             </li>)}</ul>
-            <p className="fjord-task-list-total">Всего в списке: {filtered.length}</p>
-          </>}
+          </>)}
       </div>
+      {(page > 1 || taskPage?.hasMore) && <nav className="fjord-task-pages" aria-label="Страницы поручений">
+        <button className="secondary" type="button" disabled={page === 1 || !taskPage} onClick={() => setPage(current => current - 1)}>Предыдущая</button>
+        <span>Страница {page}</span>
+        <button className="secondary" type="button" disabled={!taskPage?.hasMore} onClick={() => setPage(current => current + 1)}>Следующая</button>
+      </nav>}
     </section>
     {id && <article className="panel fjord-task-detail" aria-label="Поручение">
       <div className="fjord-work-actions fjord-task-detail-actions" role="group" aria-label="Управление поручением">
@@ -426,6 +439,7 @@ export function Tasks({ id, user, people = [], openTask, notices, fail, request,
     {creating && canCreate && <CreateTask request={request} fail={fail} close={() => setCreating(false)} created={taskId => {
       setCreating(false);
       setScope('set');
+      setPage(1);
       setTaskRevision(value => value + 1);
       openTask(taskId);
     }} />}

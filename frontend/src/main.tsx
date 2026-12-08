@@ -9,7 +9,8 @@ import './style.css';
 
 type Person = { id: string; display_name: string };
 type Profile = Person & { email: string; session_expires_at: string; can_manage_staff: boolean; can_manage_permissions: boolean; can_create_tasks?: boolean };
-type Notice = { task_id: string };
+type Notice = { task_id: string; summary: string; created_at: string };
+const noticeDate = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 const modules = ['Чаты', 'Входящая почта', 'Поручения', 'Сотрудники'] as const;
 const moduleIcons = { 'Чаты': 'chat', 'Входящая почта': 'mail', 'Поручения': 'tasks',
   'Сотрудники': 'people' } as const;
@@ -121,6 +122,7 @@ function Workspace({ user, endSession }: { user: Profile; endSession: (message?:
   const [taskId, setTaskId] = useState(() => new URLSearchParams(location.search).get('task'));
   const sidebar = useRef<HTMLElement>(null);
   const accountPanel = useRef<HTMLDivElement>(null);
+  const noticePanel = useRef<HTMLElement>(null);
   const main = useRef<HTMLElement>(null);
 
   const fail = useCallback((error: unknown) => {
@@ -243,15 +245,28 @@ function Workspace({ user, endSession }: { user: Profile; endSession: (message?:
         onClick={toggleMenu}><Icon name="menu" /></button>
       <span className="workspace-name">Рабочее пространство</span>
       <div className="topbar-actions">
-        {notices.length > 0 && <button className="icon-button notice-button" type="button"
-          aria-label="Открыть последнее уведомление" title="Открыть последнее уведомление"
-          aria-description={`Доступно уведомлений: ${notices.length}`}
-          onClick={() => open('Поручения', notices[0].task_id)}>
-          <Icon name="bell" /><span className="topbar-count" aria-hidden="true">{notices.length}</span>
-        </button>}
+        <button className="icon-button notice-button" type="button" popoverTarget="notice-panel"
+          aria-label="Уведомления" title="Уведомления" aria-description={`Доступно уведомлений: ${notices.length}`}>
+          <Icon name="bell" />{notices.length > 0 && <span className="topbar-count" aria-hidden="true">{notices.length}</span>}
+        </button>
         <button className="icon-button" type="button" popoverTarget="account-panel"
           aria-label="Меню профиля" title="Меню профиля"><Avatar name={profile.display_name} /></button>
       </div>
+      <section id="notice-panel" ref={noticePanel} className="account-panel notice-panel" popover="auto" aria-labelledby="notice-title">
+        <h2 id="notice-title">Уведомления</h2>
+        {notices.length ? <ul className="pane-scroll" aria-label="Список уведомлений">
+          {notices.map(notice => <li key={notice.task_id}>
+            <button type="button" data-task-id={notice.task_id} onClick={() => {
+              noticePanel.current?.hidePopover();
+              open('Поручения', notice.task_id);
+              main.current?.focus({ preventScroll: true });
+            }}>
+              <span className="notice-summary">{notice.summary || 'Назначено поручение'}</span>
+              <time className="meta" dateTime={notice.created_at}>{noticeDate.format(new Date(notice.created_at))}</time>
+            </button>
+          </li>)}
+        </ul> : <p className="meta">Уведомлений пока нет.</p>}
+      </section>
       <div className="account-panel" id="account-panel" ref={accountPanel} popover="auto"
         role="group" aria-label="Учётная запись">
         <div className="account-summary"><Avatar name={profile.display_name} /><strong>{profile.display_name}</strong></div>
