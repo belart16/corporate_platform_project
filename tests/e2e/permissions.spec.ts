@@ -18,6 +18,7 @@ test('US-003 / US-004 директор делегирует выдачу и от
   const recipient = await playwright.request.newContext({ baseURL: site.origin, extraHTTPHeaders: { Origin: site.origin } });
   const tech = await playwright.request.newContext({ baseURL: site.origin, extraHTTPHeaders: { Origin: site.origin } });
   let browserContext: Awaited<ReturnType<typeof browser.newContext>> | undefined;
+  let delegateContext: Awaited<ReturnType<typeof browser.newContext>> | undefined;
   const departmentId = randomUUID();
   const otherDepartmentId = randomUUID();
   const delegateId = randomUUID();
@@ -78,8 +79,8 @@ test('US-003 / US-004 директор делегирует выдачу и от
     browserContext = await browser.newContext({ baseURL: site.origin, storageState: await director.storageState() });
     const directorPage = await browserContext.newPage();
     await directorPage.goto('/');
-    await directorPage.getByRole('navigation', { name: 'Разделы' }).getByRole('button', { name: 'Права доступа' }).click();
-    await directorPage.getByLabel('Сотрудник').selectOption(delegateId);
+    await directorPage.getByRole('navigation', { name: 'Разделы' }).getByRole('button', { name: 'Сотрудники' }).click();
+    await directorPage.getByRole('combobox', { name: 'Сотрудник', exact: true }).selectOption(delegateId, { timeout: 10_000 });
     await directorPage.getByRole('button', { name: 'Делегировать выдачу прав' }).click();
     await directorPage.getByLabel('Подразделение получателей').selectOption(departmentId);
     await directorPage.getByLabel('Общий ящик').selectOption(groupId);
@@ -87,6 +88,13 @@ test('US-003 / US-004 директор делегирует выдачу и от
     await expect(directorPage.getByRole('status')).toHaveText('Полномочие делегировано');
     const delegateCatalog = await delegate.get(endpoint);
     expect(delegateCatalog.status()).toBe(200);
+    delegateContext = await browser.newContext({ baseURL: site.origin, storageState: await delegate.storageState() });
+    const delegatePage = await delegateContext.newPage();
+    await delegatePage.goto('/');
+    const delegateNavigation = delegatePage.getByRole('navigation', { name: 'Разделы' });
+    await delegateNavigation.getByRole('button', { name: 'Сотрудники', exact: true }).click();
+    await expect(delegatePage.getByRole('heading', { name: 'Права доступа' })).toBeVisible();
+    await expect(delegatePage.getByRole('button', { name: 'Список сотрудников' })).toHaveCount(0);
     expect((await delegateCatalog.json()).people).not.toContainEqual(expect.objectContaining({ id: outsiderId }));
     expect((await delegate.post(`${endpoint}/delegations`, { data: { ...scope, userId: recipientId } })).status()).toBe(403);
     for (const data of [{ ...grant, userId: delegateId }, { ...grant, userId: outsiderId }, { ...grant, userId: directorId },
@@ -142,6 +150,8 @@ test('US-003 / US-004 директор делегирует выдачу и от
     await expect(directorPage.getByRole('status')).toHaveText('Назначение отозвано');
     expect((await delegate.get(endpoint)).status()).toBe(403);
     expect(await (await delegate.get('/api/v1/me')).json()).toMatchObject({ can_manage_permissions: false });
+    await expect(delegateNavigation.getByRole('button', { name: 'Сотрудники', exact: true })).toHaveCount(0);
+    await expect(delegateNavigation.getByRole('button', { name: 'Чаты', exact: true })).toHaveAttribute('aria-current', 'page');
     expect((await delegate.post(`${endpoint}/grants/${secondGrant}/revoke`)).status()).toBe(403);
     expect((await recipient.get(articleUrl)).status()).toBe(200);
     expect((await director.post(`${endpoint}/grants/${secondGrant}/revoke`)).status()).toBe(201);
@@ -247,7 +257,7 @@ test('US-003 / US-004 директор делегирует выдачу и от
         await client.query('DELETE FROM department WHERE id = ANY($1::uuid[])', [departments]);
       `);
     } finally {
-      await Promise.all([director.dispose(), delegate.dispose(), recipient.dispose(), tech.dispose(), browserContext?.close()]);
+      await Promise.all([director.dispose(), delegate.dispose(), recipient.dispose(), tech.dispose(), browserContext?.close(), delegateContext?.close()]);
     }
   }
 });
@@ -263,8 +273,8 @@ test('US-003 директор открывает выдачу прав и дел
   await page.getByLabel('Пароль').fill(env.E00_PERSON_DIRECTOR_PASSWORD);
   await page.getByRole('button', { name: 'Войти', exact: true }).click();
   await page.getByRole('button', { name: 'Открыть меню' }).click();
-  await page.getByRole('navigation', { name: 'Разделы' }).getByRole('button', { name: 'Права доступа' }).click();
-  await page.getByLabel('Сотрудник').selectOption({ label: 'Исполнитель · person-b@example.test' });
+  await page.getByRole('navigation', { name: 'Разделы' }).getByRole('button', { name: 'Сотрудники' }).click();
+  await page.getByRole('combobox', { name: 'Сотрудник', exact: true }).selectOption({ label: 'Исполнитель, person-b@example.test' }, { timeout: 10_000 });
   await page.getByRole('button', { name: 'Выдать право', exact: true }).click();
   await expect(page.getByLabel('Общий ящик')).toBeVisible();
   await page.getByRole('button', { name: 'Делегировать выдачу прав', exact: true }).click();

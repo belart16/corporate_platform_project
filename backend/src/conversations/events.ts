@@ -22,7 +22,7 @@ export async function chatEvents(request: IncomingMessage, response: ServerRespo
     for (const message of messages) {
       if (message.id <= cursor) continue;
       signal.throwIfAborted();
-      const frame = `id: ${message.id}\nevent: message\ndata: ${JSON.stringify(messageView(message))}\n\n`;
+      const frame = `id: ${message.id}\nevent: message\ndata: ${JSON.stringify(messageView(message, credential.externalId))}\n\n`;
       if (!response.write(frame)) await once(response, 'drain', { signal });
       cursor = message.id;
     }

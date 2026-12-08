@@ -6,7 +6,10 @@ import { db, transaction } from '../db.js';
 import { download, fields, numberId, text, uuid } from '../http.js';
 import { mailboxReference, materialReference, readAttachment, readSource } from '../mail/store.js';
 
-const view = `id, creator_id, assignee_id, CASE WHEN assignee_id = $1 OR EXISTS (
+const view = `id, creator_id, assignee_id,
+  (SELECT creator.display_name FROM app_user creator WHERE creator.id = task.creator_id) AS creator_name,
+  (SELECT assignee.display_name FROM app_user assignee WHERE assignee.id = task.assignee_id) AS assignee_name,
+  CASE WHEN assignee_id = $1 OR EXISTS (
   SELECT 1 FROM mail_article a JOIN mailbox_access m USING (group_id) WHERE a.id = task.source_id AND m.user_id = $1 AND m.can_read
 ) OR EXISTS (SELECT 1 FROM business_grant g WHERE g.source_id = task.source_id AND g.user_id = $1 AND g.revoked_at IS NULL)
   OR EXISTS (SELECT 1 FROM task assigned WHERE assigned.source_id = task.source_id AND assigned.assignee_id = $1)

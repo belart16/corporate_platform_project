@@ -7,7 +7,7 @@ import { chatTransferTimeout, fetchUpstream, safeAttachmentName } from '../../ht
 
 type Credential = { email: string; key: string };
 export type Message = { id: number; sender_full_name: string; sender_id: number; content: string; subject: string;
-  flags?: string[]; stream_id?: number; display_recipient?: string | { id: number; full_name: string }[] };
+  timestamp?: number; flags?: string[]; stream_id?: number; display_recipient?: string | { id: number; full_name: string }[] };
 type Subscription = { stream_id: number; name: string; invite_only: boolean };
 const origin = () => {
   if (!process.env.ZULIP_ORIGIN) throw new ServiceUnavailableException('Zulip не настроен');
@@ -225,17 +225,20 @@ function fileLinks(content: string) {
     filename: safeAttachmentName(label || '') || 'Вложение' }));
 }
 
-export function messageView(message: Message) {
+export function messageView(message: Message, viewerId?: number) {
   const members = directMembers(message);
   const files = fileLinks(message.content);
   return {
     id: message.id, sender_id: message.sender_id, sender: message.sender_full_name,
+    is_own: viewerId !== undefined && message.sender_id === viewerId,
+    timestamp: typeof message.timestamp === 'number' && Number.isSafeInteger(message.timestamp) ? message.timestamp : null,
     channel_id: message.stream_id ?? null,
     topic: message.subject, unread: message.flags?.includes('read') === false,
     content: message.content.replace(fileLink, '').replace(/\/user_uploads\/[^\s)]+/g, 'вложение'),
     files: files.map((_, index) => index + 1), file_names: files.map(file => file.filename),
     conversation: members ? { key: members.map(member => member.id).join(','),
-      participants: members.map(member => member.full_name) } : null
+      participants: members.map(member => member.full_name),
+      other_participants: members.filter(member => member.id !== viewerId).map(member => member.full_name) } : null
   };
 }
 

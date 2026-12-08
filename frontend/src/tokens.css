@@ -44,6 +44,9 @@
   --radius-control: .75rem;
   --control-height: 2.75rem;
   --nav-width: 14.625rem;
+  --nav-compact-width: 4.25rem;
+  --workspace-gutter: clamp(1rem, 3.1vw, 3.75rem);
+  --scroll-thumb: #7a879a47;
   --font-ui: system-ui, -apple-system, "Segoe UI", Arial, sans-serif;
   --type-small: .875rem;
   --type-heading: 1.75rem;

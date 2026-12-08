@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, type ReactNode } from 'react';
 
 const icons = {
   menu: 'M4 6h16M4 12h16M4 18h16',
-  chat: 'M20 11.5a7.5 7.5 0 0 1-7.5 7.5H5l1.5-3A7.5 7.5 0 1 1 20 11.5Z',
+  chat: 'M5.2 16.4A8 8 0 1 1 8 19l-4 1 1.2-3.6ZM8.5 10h7m-7 3.5h5',
   mail: 'M4 6h16a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1Zm0 1 8 6 8-6',
   tasks: 'M9 5H5v15h14V5h-4M9 4h6v4H9zM8 14l2 2 5-5',
   people: 'M16 20v-2a4 4 0 0 0-4-4H7a4 4 0 0 0-4 4v2m13-7a4 4 0 0 1 5 4v3M13 7a3 3 0 1 1-6 0 3 3 0 0 1 6 0Zm4-3a3 3 0 0 1 0 6',
@@ -11,6 +11,11 @@ const icons = {
   exit: 'M10 4H4v16h6m-1-8h11m-4-4 4 4-4 4',
   close: 'm6 6 12 12M18 6 6 18',
   clip: 'M8 13.5 15 6.5a2.1 2.1 0 0 1 3 3l-8 8a3.5 3.5 0 0 1-5-5l8-8',
+  back: 'm11 5-7 7 7 7m-7-7h16',
+  chevron: 'm9 6 6 6-6 6',
+  plus: 'M12 5v14M5 12h14',
+  send: 'm3 11 17-7-6 16-3.5-6.5L3 11Zm7.5 2.5L20 4',
+  search: 'M15 15l4.5 4.5M17 11a6 6 0 1 1-12 0 6 6 0 0 1 12 0Z',
 };
 
 export function Icon({ name }: { name: keyof typeof icons }) {

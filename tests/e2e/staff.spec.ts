@@ -310,7 +310,7 @@ test('US-002 техадмин ведёт сотрудников через эк�
     url = '/api/v1/users/' + (await response.json()).id + '/deactivate';
     const card = page.getByRole('region', { name: 'Карточка сотрудника' });
     await expect(card).toBeVisible();
-    await expect(card.getByRole('heading', { name: 'Карточка сотрудника' })).toBeFocused();
+    await expect(card.getByRole('heading', { name: 'Тестовый сотрудник экрана' })).toBeFocused();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 
     await card.getByLabel('Подразделение', { exact: true }).selectOption({ label: second });

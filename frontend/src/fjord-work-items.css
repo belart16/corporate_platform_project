@@ -1,0 +1,125 @@
+.fjord-mail, .fjord-tasks, .fjord-mail-work, .fjord-mail-list, .fjord-mail-reader {
+  min-width: 0;
+  min-height: 0;
+}
+.fjord-mail, .fjord-mail-list, .fjord-mail-reader {
+  display: flex;
+  flex-direction: column;
+}
+.fjord-mail { flex: 1; gap: var(--space-3); }
+.fjord-mail-work {
+  display: grid;
+  flex: 1;
+  grid-template-columns: minmax(15rem, 34%) minmax(0, 1fr);
+  overflow: hidden;
+  padding: 0;
+}
+.fjord-mail-list { border-inline-end: 1px solid var(--line); }
+.fjord-mail-tools, .fjord-work-actions { padding: var(--space-3) var(--space-4); border-block-end: 1px solid var(--line); }
+.fjord-work-actions, .fjord-actions, .fjord-tabs, .fjord-task-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+.fjord-tabs button.secondary { background: transparent; border-color: transparent; color: var(--muted); }
+.fjord-tabs button.secondary:hover, .fjord-tabs button.secondary[aria-pressed="true"] { color: var(--accent-ink); background: var(--selected); }
+.fjord-tabs button.secondary[aria-pressed="true"] { border-color: var(--focus); }
+.fjord-search { display: flex; align-items: center; gap: var(--space-2); position: relative; width: min(100%, 27rem); }
+.fjord-search .icon { position: absolute; inset-inline-start: var(--space-3); color: var(--muted); pointer-events: none; }
+.fjord-search input[type="search"] { width: 100%; padding-inline-start: var(--space-8); }
+.fjord-mail-rows, .fjord-letter { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
+.fjord-mail-rows ul, .fjord-task-list ul, .fjord-file-list { margin: 0; padding: 0; list-style: none; }
+.fjord-mail-rows .feedback, .fjord-work-empty { margin: var(--space-3); }
+button.fjord-mail-row, button.fjord-task-row {
+  width: 100%;
+  background: var(--surface);
+  color: var(--text);
+  text-align: start;
+  border: 0;
+  border-radius: 0;
+  border-block-end: 1px solid var(--line);
+}
+button.fjord-mail-row {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-1);
+  padding: var(--space-3) var(--space-4);
+}
+button.fjord-mail-row strong { font-weight: 650; }
+.fjord-mail-metadata { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-3); color: var(--muted); font-size: var(--type-small); }
+.fjord-mail-metadata time { white-space: normal; }
+button.fjord-mail-row:hover, button.fjord-task-row:hover { background: var(--quiet); }
+button.fjord-mail-row[aria-current] { background: var(--selected); color: var(--accent-ink); }
+button.fjord-mail-row:focus-visible, button.fjord-task-row:focus-visible, .fjord-letter:focus-visible { outline-offset: -3px; }
+.fjord-letter { padding: var(--space-4) var(--space-6) var(--space-6); }
+.fjord-letter h3 { margin-block: var(--space-3); font-size: clamp(1.15rem, 2vw, 1.5rem); }
+.fjord-letter .fjord-letter-body, .fjord-task-materials .fjord-letter-body { max-width: 70ch; line-height: 1.65; }
+.fjord-letter .fjord-letter-body { margin-block: var(--space-5); }
+.fjord-facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--space-1) var(--space-4);
+  margin: 0 0 var(--space-4);
+  font-size: var(--type-small);
+}
+.fjord-facts dt { color: var(--muted); }
+.fjord-facts dd { margin: 0; overflow-wrap: anywhere; }
+.fjord-letter-form { margin-block: var(--space-3); }
+.fjord-letter-form h4 { margin: 0; }
+.fjord-file-list { display: flex; flex-wrap: wrap; align-items: start; gap: var(--space-2); }
+.fjord-file-list a {
+  display: flex;
+  max-width: 100%;
+  gap: var(--space-2);
+  align-items: center;
+  min-height: var(--control-height);
+  padding: var(--space-2) var(--space-3);
+  background: var(--quiet);
+  border-radius: var(--radius-control);
+  overflow-wrap: anywhere;
+}
+.fjord-file-list li { min-width: 0; max-width: 100%; }
+.fjord-tasks { display: grid; align-content: start; gap: var(--space-4); }
+.fjord-task-tools { gap: var(--space-2) var(--space-4); }
+.fjord-task-tools .fjord-search { flex: 1 1 15rem; }
+.fjord-task-tools :is(.check, .fjord-task-sort) { width: auto; min-width: 0; }
+.fjord-task-list { padding: 0; overflow: hidden; }
+.fjord-task-grid {
+  display: grid;
+  grid-template-columns: minmax(11rem, 2fr) minmax(7rem, 1fr) repeat(2, minmax(7rem, 1fr)) minmax(8rem, 1fr);
+  align-items: center;
+  justify-items: start;
+  justify-content: stretch;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+}
+.fjord-task-list-head { color: var(--muted); background: var(--quiet); border-block-end: 1px solid var(--line); font-size: var(--type-small); font-weight: 650; }
+.fjord-task-grid > span { min-width: 0; overflow-wrap: anywhere; }
+.fjord-task-row .fjord-task-title { white-space: pre-wrap; }
+.fjord-task-title small { display: block; margin-block-start: var(--space-1); color: var(--muted); }
+.fjord-task-person small, .fjord-task-deadline small { display: none; }
+.fjord-task-late .badge { background: var(--error-bg); color: var(--error-ink); }
+.fjord-task-list-total { margin: 0; padding: var(--space-2) var(--space-4); color: var(--muted); font-size: var(--type-small); }
+.fjord-task-details h3, .fjord-task-result h4 { margin-block: var(--space-3); }
+.fjord-task-materials { margin-block: var(--space-3); }
+
+@media (width < 64rem) {
+  .fjord-task-list-head { display: none; }
+  button.fjord-task-row { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2) var(--space-3); }
+  .fjord-task-title { grid-column: 1 / -1; }
+  .fjord-task-person small, .fjord-task-deadline small { display: block; color: var(--muted); margin-block-end: var(--space-1); }
+}
+@media (width < 48rem) {
+  .fjord-mail-work { display: flex; }
+  .fjord-mail-list, .fjord-mail-reader { flex: 1; border: 0; }
+  .fjord-mail .fjord-mail-reader, .fjord-mail--detail :is(.fjord-mail-filters, .fjord-mail-list) { display: none; }
+  .fjord-mail--detail .fjord-mail-reader { display: flex; }
+  .fjord-mail-tools, .fjord-work-actions { padding: var(--space-2) var(--space-3); }
+  .fjord-letter { padding: var(--space-3); }
+  .fjord-file-list { display: grid; grid-template-columns: minmax(0, 1fr); }
+}
+@media (width < 25rem) {
+  .fjord-facts { grid-template-columns: minmax(0, 1fr); gap: var(--space-1); }
+  .fjord-facts dd + dt { margin-block-start: var(--space-2); }
+}

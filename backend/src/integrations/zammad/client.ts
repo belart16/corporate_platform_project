@@ -4,7 +4,7 @@ import { fetchUpstream } from '../../http.js';
 export type Ticket = { id: number; group_id: number; title: string; number: string };
 export type Article = {
   id: number; ticket_id: number; type: string; sender: string; from: string; to: string;
-  internal: boolean; message_id: string | null; subject: string; body: string;
+  internal: boolean; message_id: string | null; subject: string; body: string; created_at?: string;
   attachments: { id: number; filename: string; size: number }[];
 };
 

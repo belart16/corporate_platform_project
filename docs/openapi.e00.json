@@ -2522,6 +2522,8 @@
           "sender": {
             "type": "string"
           },
+          "is_own": { "type": "boolean", "description": "Отправлено текущим пользователем Zulip." },
+          "timestamp": { "type": ["integer", "null"], "description": "Время отправки в Zulip, в секундах Unix." },
           "channel_id": {"type": ["integer", "null"], "minimum": 1},
           "unread": {"type": "boolean"},
           "topic": {
@@ -2542,9 +2544,10 @@
             "type": ["object", "null"],
             "properties": {
               "key": { "type": "string" },
-              "participants": { "type": "array", "items": { "type": "string" } }
+              "participants": { "type": "array", "items": { "type": "string" } },
+              "other_participants": { "type": "array", "items": { "type": "string" } }
             },
-            "required": ["key", "participants"],
+            "required": ["key", "participants", "other_participants"],
             "additionalProperties": false
           }
         },
@@ -2552,6 +2555,8 @@
           "id",
           "sender_id",
           "sender",
+          "is_own",
+          "timestamp",
           "channel_id",
           "unread",
           "topic",
@@ -2598,14 +2603,16 @@
           "mailbox": {
             "type": "string"
           },
-          "subject": {
-            "type": "string"
-          }
+          "subject": { "type": "string" },
+          "sender": { "type": ["string", "null"] },
+          "created_at": { "type": ["string", "null"], "format": "date-time", "description": "Время регистрации статьи в Zammad." }
         },
         "required": [
           "id",
           "mailbox",
-          "subject"
+          "subject",
+          "sender",
+          "created_at"
         ],
         "additionalProperties": false
       },
@@ -2641,6 +2648,8 @@
           "subject": {
             "type": "string"
           },
+          "sender": { "type": ["string", "null"] },
+          "created_at": { "type": ["string", "null"], "format": "date-time", "description": "Время регистрации статьи в Zammad доступно при чтении ящика." },
           "body": {
             "type": "string"
           },
@@ -2675,6 +2684,8 @@
           "id",
           "mailbox",
           "subject",
+          "sender",
+          "created_at",
           "body",
           "canAssign",
           "canReply",
@@ -2778,6 +2789,8 @@
             "type": "string",
             "format": "uuid"
           },
+          "creator_name": { "type": "string" },
+          "assignee_name": { "type": "string" },
           "source_id": {
             "type": ["string", "null"],
             "format": "uuid",
@@ -2808,6 +2821,8 @@
           "id",
           "creator_id",
           "assignee_id",
+          "creator_name",
+          "assignee_name",
           "source_id",
           "instruction",
           "due_at",

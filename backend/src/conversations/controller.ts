@@ -64,7 +64,7 @@ export class ConversationsController {
     const messages = await history(credential, { channel: { id, topic }, ...position });
     if (position.around !== undefined && !messages.some(message => message.id === position.around)) throw new NotFoundException();
     await currentUser(request);
-    return messages.map(messageView);
+    return messages.map(message => messageView(message, credential.externalId));
   }
 
   @Get('messages')
@@ -81,15 +81,16 @@ export class ConversationsController {
       unread: unread === 'true' });
     if (position.around !== undefined && !messages.some(message => message.id === position.around)) throw new NotFoundException();
     await currentUser(request);
-    return messages.map(messageView);
+    return messages.map(message => messageView(message, credential.externalId));
   }
 
   @Get('messages/:id')
   async message(@Req() request: IncomingMessage, @Param('id') id: string) {
     const user = await currentUser(request);
-    const message = await visibleMessage(numberId(id), await individual(user.id));
+    const credential = await individual(user.id);
+    const message = await visibleMessage(numberId(id), credential);
     await currentUser(request);
-    return messageView(message);
+    return messageView(message, credential.externalId);
   }
 
   @Post('messages/:id/read')

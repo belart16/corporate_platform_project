@@ -86,6 +86,7 @@ test('US-007 файл в личном чате и группе, проверка
 
     const page = await a.context.newPage();
     await page.goto('/');
+    await page.getByRole('button', { name: 'Новый чат', exact: true }).click();
     await page.getByLabel('Исполнитель', { exact: true }).check();
     await page.getByLabel('Наблюдатель', { exact: true }).check();
     const picker = page.getByLabel('Файлы', { exact: true });

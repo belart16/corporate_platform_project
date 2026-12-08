@@ -18,7 +18,13 @@ test('EN-008 боковая навигация, состояния и досту
   const sidebar = await nav.boundingBox();
   const content = await main.boundingBox();
   expect(sidebar!.x + sidebar!.width).toBeLessThanOrEqual(content!.x);
-  await expect(nav.getByRole('button', { name: 'Права доступа' })).toHaveCount(0);
+  await expect(nav.getByRole('button', { name: 'Сотрудники' })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Свернуть меню' }).click();
+  await expect(page.getByRole('button', { name: 'Развернуть меню' })).toBeVisible();
+  await expect(chat).toHaveAttribute('aria-current', 'page');
+  await expect.poll(async () => (await nav.boundingBox())!.width).toBeLessThan(sidebar!.width);
+  await page.getByRole('button', { name: 'Развернуть меню' }).press('Enter');
+  await expect(page.getByRole('button', { name: 'Свернуть меню' })).toBeVisible();
 
   await page.setViewportSize({ width: 390, height: 844 });
   const trigger = page.getByRole('button', { name: 'Открыть меню' });
@@ -31,7 +37,7 @@ test('EN-008 боковая навигация, состояния и досту
   await trigger.click();
   await drawer.getByRole('button', { name: 'Входящая почта' }).click();
   await expect(drawer).toHaveCount(0);
-  await expect(main.getByRole('heading', { name: 'Входящая почта' })).toBeVisible();
+  await expect(main.getByRole('heading', { name: 'Входящая почта' })).toHaveClass('sr-only');
   await expect(main.getByText('Нет доступных писем.')).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });

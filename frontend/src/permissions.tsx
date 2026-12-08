@@ -50,13 +50,13 @@ export function Permissions({ request, fail }: { request: Request; fail: (error:
 
   function records(items: Assignment[], delegation: boolean) {
     return <ul className="entries">{items.filter(item => item.user_id === selected).map(item => {
-      const object = [item.mailbox, item.department].filter(Boolean).join(' · ');
+      const object = [item.mailbox, item.department].filter(Boolean).join(', ');
       return <li className="panel permission-record" key={item.id}>
         <div><strong>{labels[item.operation]}</strong>{object && <span className="meta">{object}</span>}
-          {item.source_id && <a className="meta" href={`/?article=${item.source_id}`}>Открыть статью{item.attachment_ids?.length ? ` · файлов ${item.attachment_ids.length}` : ''}</a>}
+          {item.source_id && <a className="meta" href={`/?article=${item.source_id}`}>Открыть статью{item.attachment_ids?.length ? `, файлов ${item.attachment_ids.length}` : ''}</a>}
           <span className="meta"><Badge tone={item.revoked_at || item.applicable === false ? 'neutral' : 'success'}>
             {item.revoked_at ? 'Отозвано' : item.applicable === false ? 'Не применяется' : 'Действует'}</Badge>
-            {!delegation && ` · ${item.issuer_name ?? 'Начальная настройка'}`}</span>
+            {!delegation && <span className="meta">{item.issuer_name ?? 'Начальная настройка'}</span>}</span>
         </div>
         {!item.revoked_at && <button className="secondary" type="button" disabled={busy}
           onClick={() => setPendingRevoke({ path: `/${delegation ? 'delegations' : 'grants'}/${item.id}/revoke`,
@@ -73,7 +73,7 @@ export function Permissions({ request, fail }: { request: Request; fail: (error:
     }}>
       <option value="">Выберите сотрудника</option>
       {catalog.people.map(person => <option key={person.id} value={person.id}>
-        {person.display_name} · {person.email}{person.active ? '' : ' · заблокирован'}
+        {person.display_name}, {person.email}{person.active ? '' : ', заблокирован'}
       </option>)}
     </select></label>}
     {catalog && employee && <div className="permission-card">

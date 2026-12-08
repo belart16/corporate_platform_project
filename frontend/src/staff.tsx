@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import { Badge, Feedback } from './ui';
+import { Avatar, Badge, Feedback } from './ui';
 
 type Department = { id: string; name: string };
 const roles = { employee: 'Сотрудник', head: 'Руководитель подразделения' };
@@ -105,7 +105,7 @@ export function Staff({ request, fail, clearError }: {
   }
 
   return <section aria-labelledby="staff-title" className="staff">
-    <h2 id="staff-title">Сотрудники</h2>
+    <h2 id="staff-title" className="sr-only">Сотрудники</h2>
     <div className="staff-actions" role="group" aria-label="Справочники">
       <button type="button" className="secondary" aria-pressed={view === 'people'}
         onClick={() => changeView('people')}>Список сотрудников</button>
@@ -126,22 +126,23 @@ export function Staff({ request, fail, clearError }: {
           <button type="button" disabled={!departments.length || busy} onClick={() => setSelected('new')}>Добавить сотрудника</button>
         </div>
         {!departments.length && <p>Добавьте подразделение перед созданием сотрудника.</p>}
-        <ul className="entries" aria-label="Сотрудники">
+        <ul className="directory-list" aria-label="Сотрудники">
           {employees.filter(employee => !filter || employee.department_id === filter).map(employee =>
             <li key={employee.id}><button type="button" className="entry" aria-pressed={employee.id === selected}
               onClick={() => { setSelected(employee.id); setMessage(''); }}>
-              <strong>{employee.display_name}</strong>
-              <span className="meta">{employee.email}</span>
-              <span className="meta">{departmentName(employee.department_id)} · {employee.role ? roles[employee.role] : 'Роль не назначена'}</span>
+              <Avatar name={employee.display_name} />
+              <span><strong>{employee.display_name}</strong><span className="meta">{employee.email}</span></span>
+              <span className="directory-org"><span>{departmentName(employee.department_id)}</span>
+                <span className="meta">{employee.role ? roles[employee.role] : 'Роль не назначена'}</span></span>
               <Badge tone={employee.chat_status === 'ready' ? 'success' : 'neutral'}>{chatLabels[employee.chat_status]}</Badge>
             </button></li>)}
         </ul>
       </div>
 
-      {employeeCardOpen && <section className="panel staff-card" aria-labelledby="staff-card-title">
+      {employeeCardOpen && <section className="panel staff-card" aria-label="Карточка сотрудника">
         <button type="button" className="secondary" onClick={() => setSelected(null)}>Назад к списку</button>
         <h3 id="staff-card-title" ref={cardHeading} tabIndex={-1}>
-          {selected === 'new' ? 'Новый сотрудник' : 'Карточка сотрудника'}
+          {selected === 'new' ? 'Новый сотрудник' : selectedEmployee?.display_name}
         </h3>
         {selectedEmployee && <dl className="staff-facts">
           {!selectedEmployee.active && <>

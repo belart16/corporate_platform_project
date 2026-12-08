@@ -102,6 +102,32 @@ test('US-008 поиск, непрочитанное и восстановлен�
     expect(new URL((await restarted).url()).searchParams.get('after')).toBe(String(live));
     await expect(page.getByText(afterOffline, { exact: true })).toHaveCount(1, { timeout: 15_000 });
 
+    const directHistory = page.waitForResponse(response => {
+      const url = new URL(response.url());
+      return url.pathname === '/api/v1/messages' && url.searchParams.has('conversation');
+    });
+    await page.getByRole('button', { name: 'Личная беседа: Назначающий', exact: true }).click();
+    const pane = page.getByRole('region', { name: 'История сообщений' });
+    const initialHistory = await (await directHistory).json() as { id: number }[];
+    await expect(pane.locator(`[data-message-id="${initialHistory[0].id}"]`)).toHaveCount(1);
+    await expect(pane.locator(`[data-message-id="${live}"] time`)).toHaveAttribute('datetime', /^20\d\d-/);
+    const reading = await pane.evaluate(element => {
+      element.scrollTop = 64;
+      element.dispatchEvent(new Event('scroll'));
+      const top = element.getBoundingClientRect().top;
+      const first = Array.from(element.querySelectorAll<HTMLElement>('[data-message-id]'))
+        .find(message => message.getBoundingClientRect().bottom > top);
+      if (!first) throw new Error('В начале прокрученной истории нет сообщения');
+      return { id: first.dataset.messageId, offset: first.getBoundingClientRect().top - top };
+    });
+    const stableMessage = await send('Проверка чтения старой истории ' + token);
+    await expect(pane.locator(`[data-message-id="${stableMessage}"]`)).toHaveCount(1);
+    const offsetAfter = await pane.locator(`[data-message-id="${reading.id}"]`).evaluate(element =>
+      element.getBoundingClientRect().top - element.closest('.chat-history')!.getBoundingClientRect().top);
+    expect(Math.abs(offsetAfter - reading.offset)).toBeLessThanOrEqual(2);
+    const inputTop = await page.getByLabel('Сообщение', { exact: true }).evaluate(input => input.getBoundingClientRect().bottom);
+    expect(inputTop).toBeLessThanOrEqual(await page.evaluate(() => innerHeight));
+
     await page.reload();
     await page.getByRole('button', { name: 'Непрочитанные', exact: true }).click();
     await expect(page.getByText('Сообщение из long polling ' + token, { exact: true })).toBeVisible();

@@ -111,7 +111,7 @@ test('EN-004 письмо → поручение → уведомление → 
     await bPage.getByRole('button', { name: 'Открыть материалы письма' }).click();
     await expect(bPage.getByRole('link', { name: 'reference.txt' })).toBeVisible();
     await expect(bPage.getByRole('link', { name: 'unshared.txt' })).toHaveCount(0);
-    await expect(bPage.getByRole('heading', { name: 'Поручения' })).toBeVisible();
+    await expect(bPage.getByRole('heading', { name: 'Поручения' })).toBeAttached();
     const selectedUrl = `${taskUrl}/materials/files/${file.id}`;
     await expect(bPage.getByRole('link', { name: 'reference.txt' })).toHaveAttribute('href', selectedUrl);
     const selected = await b.api.get(selectedUrl);
@@ -256,7 +256,7 @@ test('EN-002 / US-004 / US-005 чат использует отдельные л
   const c = await login(browser, 'C', baseURL!);
   const bPage = await b.context.newPage();
   await bPage.goto('/');
-  await expect(bPage.getByRole('heading', { name: 'Чаты' })).toBeVisible();
+  await expect(bPage.getByRole('heading', { name: 'Чаты' })).toBeAttached();
   // The cursor is emitted when Zulip has accepted the event-queue registration.
   await bPage.evaluate(() => new Promise<void>((resolve, reject) => {
     const stream = new EventSource('/api/v1/events');
@@ -312,6 +312,7 @@ test('EN-002 / US-004 / US-005 чат использует отдельные л
     const aPage = await a.context.newPage();
     const text = 'Синтетическая групповая беседа ' + randomUUID();
     await aPage.goto('/');
+    await aPage.getByRole('button', { name: 'Новый чат', exact: true }).click();
     const executor = aPage.getByRole('checkbox', { name: 'Исполнитель', exact: true });
     await expect(executor).toBeVisible();
     await executor.check();
@@ -332,11 +333,9 @@ test('EN-002 / US-004 / US-005 чат использует отдельные л
       conversation: expect.objectContaining({ participants: expect.arrayContaining(['Назначающий', 'Исполнитель', 'Директор']) })
     })]));
     await bPage.setViewportSize({ width: 390, height: 844 });
-    const picker = bPage.getByRole('combobox', { name: 'Беседа', exact: true });
-    await expect(picker).toBeVisible();
-    const option = picker.getByRole('option', { name: /Группа.*Директор/ }).first();
-    await expect(option).toBeAttached();
-    await picker.selectOption(await option.getAttribute('value') as string, { timeout: 5000 });
+    const option = bPage.getByRole('button', { name: /^Группа: .*Директор/ }).first();
+    await expect(option).toBeVisible();
+    await option.click();
     await expect(bPage.getByText(text, { exact: true })).toBeVisible();
     await expect(bPage.getByText(body, { exact: true })).toHaveCount(0);
     expect(await bPage.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
@@ -352,6 +351,7 @@ test('EN-002 / US-004 / US-005 чат использует отдельные л
     await bPage.getByLabel('Тестовая почта').fill('person-b@example.test');
     await bPage.getByLabel('Пароль').fill(local().E00_PERSON_B_PASSWORD);
     await bPage.getByRole('button', { name: 'Войти', exact: true }).click();
+    await bPage.getByRole('button', { name: 'Все сообщения', exact: true }).click();
     await expect(bPage.getByText(text, { exact: true })).toBeVisible();
     await expect(bPage.getByText(reply, { exact: true })).toHaveCount(1);
     expect((await a.api.post('/api/v1/messages', {
@@ -372,8 +372,9 @@ test('EN-003 подтверждение и ключ идемпотентност
   const mail = await (await a.api.get('/api/v1/mail/articles')).json();
   const expected = [];
   for (const address of ['info@example.test', 'marketing@example.test']) {
+    const subject = `E00 ${address.split('@')[0]} — синтетическое письмо`;
     const source = mail.find((item: { mailbox: string; subject: string }) =>
-      item.mailbox === address && item.subject.includes('синтетическое письмо'));
+      item.mailbox === address && item.subject === subject);
     expect(source).toBeDefined();
     const key = randomUUID();
     const body = 'E00 ответ ' + key;

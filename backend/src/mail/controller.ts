@@ -11,6 +11,15 @@ import { zammad, type Article } from '../integrations/zammad/client.js';
 import { materialReference, mailboxReference, readAttachment, readSource, type Reference } from './store.js';
 import { signedBody } from './webhook.js';
 
+function mailMetadata(article?: Article) {
+  const sender = article?.from;
+  const issued = article?.created_at;
+  return {
+    sender: typeof sender === 'string' && sender.trim() ? sender : null,
+    created_at: typeof issued === 'string' && Number.isFinite(Date.parse(issued)) ? new Date(issued).toISOString() : null
+  };
+}
+
 @Controller('api/v1')
 export class MailController {
   @Get('mail/articles')
@@ -24,7 +33,7 @@ export class MailController {
     for (const ref of rows) {
       try {
         const { ticket, article } = await readSource(ref);
-        result.push({ id: ref.id, mailbox: ref.address, subject: article.subject || ticket.title, group: ref.group_id });
+        result.push({ id: ref.id, mailbox: ref.address, subject: article.subject || ticket.title, group: ref.group_id, ...mailMetadata(article) });
       } catch (error) {
         if (!(error instanceof NotFoundException)) throw error;
       }
@@ -33,7 +42,7 @@ export class MailController {
     const { rows: groups } = await db.query<{ group_id: string }>(
       'SELECT group_id FROM mailbox_access WHERE user_id = $1 AND can_read', [user.id]);
     const readable = new Set(groups.map(row => row.group_id));
-    return result.filter(entry => readable.has(entry.group)).map(({ id, mailbox, subject }) => ({ id, mailbox, subject }));
+    return result.filter(entry => readable.has(entry.group)).map(({ group, ...entry }) => entry);
   }
 
   @Get('mail/articles/:id')
@@ -45,6 +54,7 @@ export class MailController {
     const access = await materialReference(user.id, ref.id);
     const files = article.attachments.filter(file => access.can_read || access.allowed.includes(String(file.id)));
     return { id: ref.id, mailbox: ref.address, subject: article.subject || ticket.title, body: article.body,
+      ...mailMetadata(access.can_read ? article : undefined),
       canAssign: access.can_read && access.can_assign, canReply: access.can_read && access.can_reply,
       files: files.map(({ id, filename }) => ({ id, filename })) };
   }

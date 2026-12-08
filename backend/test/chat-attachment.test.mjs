@@ -58,6 +58,21 @@ test('attachment names and indices are available while internal URLs are strippe
   assert.ok(!JSON.stringify(view).includes('/user_uploads/'));
 });
 
+test('message presentation uses the authenticated Zulip identity and real timestamp', () => {
+  const message = {
+    id: 8, content: 'Сообщение', sender_id: 3, sender_full_name: 'Первый', timestamp: 1765090800,
+    display_recipient: [{ id: 7, full_name: 'Второй' }]
+  };
+  const sent = messageView(message, 3);
+  const received = messageView(message, 7);
+  assert.equal(sent.is_own, true);
+  assert.equal(received.is_own, false);
+  assert.equal(sent.timestamp, message.timestamp);
+  assert.equal(messageView({ ...message, timestamp: undefined }, 3).timestamp, null);
+  assert.deepEqual(sent.conversation.other_participants, ['Второй']);
+  assert.deepEqual(received.conversation.other_participants, ['Первый']);
+});
+
 test('Zulip storage uses an ASCII name and the message keeps the Unicode display name', async t => {
   process.env.ZULIP_ORIGIN = 'http://zulip.example.test';
   let url = '/user_uploads/1/4e/token/attachment.txt';
