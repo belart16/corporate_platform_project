@@ -383,3 +383,15 @@
 | Касание и дополнительные отказы | `node --env-file=.env.integration test-results/fjord-ux/edge-cases.mjs` | `PASS`, эмуляция касания на 390 px, длинное название, фокус после поиска, сохранение файла и подписи после 503, повтор с тем же ключом. После подтверждённого POST и отказа чтения детали показан факт отправки. |
 | Сквозной регресс и T-020 | `npm.cmd run test:real -- --output=test-results/fjord-ux/e2e-serial` с `E00_ORIGIN=http://127.0.0.1:15191` и `PLATFORM_PORT=15191` | `PASS`, 25/25. Первый параллельный прогон дал 24/25 после попадания двух сообщений другого UX-сценария в поток теста US-008. Повтор запущен без параллельных отправок. |
 | Стенд и синтетическая доставка | `npm.cmd run dev:check`, `node --env-file=.env tests/dev-check.mjs`, `pwsh -NoProfile -File infra/check-replies.ps1 -ExpectedFile test-results/expected-replies.json` | `PASS`, T-001, T-002, T-007. IMAP подтвердил четыре ответа и отсутствие дублей. Оба сравнительных экземпляра запущены. |
+
+## EN-008. Сохраняй контекст действия
+
+09.12.2026 · Edge, локальный синтетический контур `corp-e00`. Сравнение на 15191, результат на 15192. [Карта окон и критерии](../research/fjord-context-audit.md).
+
+| Проверка | Команда или источник | Результат |
+| --- | --- | --- |
+| Сборка и модули | `npm.cmd run build`, `npm.cmd test`, `docker --context desktop-linux build -t corp-e00-fjord-context:local .`, `git diff --check` | `PASS`, 30 модульных и контрактных проверок. TypeScript и Vite собраны. |
+| Исходное и изменённое размещение | `test-results/fjord-context/index.html`, скрипт `capture.mjs` с синтетическим директором | `PASS`, десять пар снимков при 1440×900 и 390×844, масштаб 100%. Сравнены панель канала, вложения, тема и фокус поиска и композера. |
+| Мобильные действия | `node --env-file=.env.integration test-results/fjord-context/mobile.mjs` | `PASS`, эмуляция касания и reduced motion. Проверены сохранение и отмена данных канала, фокус после закрытия, сохранение черновика и вложений, отправка и создание темы. |
+| T-020 и сквозной регресс | `npm.cmd run test:real -- --output=test-results/fjord-context/final` с `E00_ORIGIN=http://127.0.0.1:15192` и `PLATFORM_PORT=15192` | `PASS`, 25/25, включая US-006–008. Первый целевой прогон завершился с 5/6 из-за `ECONNRESET` на отдельном запросе отрицательной проверки файлов. На полном повторе прошли и UI-сценарий, и отрицательные проверки файлов. |
+| Готовность и T-007 | `node --env-file=.env tests/dev-check.mjs`, `pwsh -NoProfile -File infra/check-replies.ps1 -ExpectedFile test-results/expected-replies.json` | `PASS`, доступны PostgreSQL, фронтенд, Zulip и оба ящика Zammad. IMAP подтвердил четыре тестовых ответа без дублей. |

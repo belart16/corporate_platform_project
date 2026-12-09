@@ -97,7 +97,7 @@ test('US-007 файл в личном чате и группе, проверка
     await expect(attachmentButton).toHaveAccessibleDescription(/До 5 файлов, всего до 100 МиБ/);
     const picker = page.getByLabel('Файлы', { exact: true });
     await picker.setInputFiles(files);
-    const attachmentDialog = page.getByRole('dialog', { name: /Выбрано файлов/ });
+    const attachmentDialog = page.getByRole('region', { name: /Выбрано файлов/ });
     await expect(attachmentDialog).toBeVisible();
     await attachmentDialog.getByLabel('Дополнительные файлы').evaluate((input, limit) => {
       const selection = new DataTransfer();
@@ -115,6 +115,11 @@ test('US-007 файл в личном чате и группе, проверка
     await expect(selected.getByRole('listitem')).toHaveCount(3);
     await expect(oversize).toHaveCount(0);
     await attachmentDialog.getByLabel('Подпись', { exact: true }).fill('Синтетическая подпись US-007 ' + key);
+    await attachmentDialog.getByLabel('Подпись', { exact: true }).press('Escape');
+    await expect(attachmentButton).toBeFocused();
+    await attachmentButton.click();
+    await expect(attachmentDialog.getByLabel('Подпись', { exact: true })).toHaveValue('Синтетическая подпись US-007 ' + key);
+    await expect(selected.getByRole('listitem')).toHaveCount(3);
     const groupPost = page.waitForResponse(item => item.url().endsWith(endpoint) && item.request().method() === 'POST');
     await attachmentDialog.getByRole('button', { name: 'Отправить файлы' }).click();
     const grouped = await groupPost;

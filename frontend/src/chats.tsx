@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ChangeEvent } from 'react';
-import { CreateRoom, CreateTopic, RoomDetails, type RoomManagement, type RoomPerson } from './channel-management';
+import { CreateRoom, CreateTopic, RoomDetails, type RoomDraft, type RoomManagement, type RoomPerson } from './channel-management';
 import { dayLabel, merge, messageDate, messageUrl, timeLabel, useMessagePage, type Message, type Request } from './chat-history';
 import { ChannelEntry, DirectEntry, RoomAvatar, chatKey, conversationTitle, isGroup, pinKey, topicKey,
   type Channel, type ChatTarget, type Contact, type DirectChat, type TopicUnread } from './chat-list';
-import { Avatar, Badge, Dialog, Feedback, Icon, SearchField } from './ui';
+import { Avatar, Badge, CloseButton, Dialog, Feedback, Icon, SearchField } from './ui';
 import './fjord-chat.css';
 
 type PendingMessage = { payload: string; files: File[]; key: string };
@@ -187,8 +187,16 @@ function Composer({ target, request, fail, clearError, onSent, setSending, initi
   const sending = useRef(false);
   const picker = useRef<HTMLInputElement>(null);
   const extraPicker = useRef<HTMLInputElement>(null);
+  const attach = useRef<HTMLButtonElement>(null);
+  const fileTitle = useRef<HTMLHeadingElement>(null);
   const pending = useRef<PendingMessage>(initialDraft?.pending ?? null);
   const issue = attachmentIssue(files);
+  useLayoutEffect(() => { if (preview) fileTitle.current?.focus({ preventScroll: true }); }, [preview]);
+
+  function closePreview() {
+    setPreview(false);
+    requestAnimationFrame(() => attach.current?.focus({ preventScroll: true }));
+  }
 
   function rememberDraft(content: string, files: File[]) {
     saveDraft({ content, files, pending: pending.current ?? undefined, anchor: target.kind === 'direct' ? target.anchor : undefined });
@@ -253,7 +261,10 @@ function Composer({ target, request, fail, clearError, onSent, setSending, initi
         setSendError(error instanceof Error && 'status' in error ? error.message : 'Проверьте соединение и повторите отправку.');
       }
     }
-    finally { sending.current = false; setBusy(false); setSending(false); }
+    finally {
+      sending.current = false; setBusy(false); setSending(false);
+      if (accepted && preview) requestAnimationFrame(() => attach.current?.focus({ preventScroll: true }));
+    }
   }
 
   function submit() {
@@ -272,7 +283,7 @@ function Composer({ target, request, fail, clearError, onSent, setSending, initi
     </div>}
   </>;
 
-  return <><form className="fjord-composer" onSubmit={event => {
+  return <><form className="fjord-composer" hidden={preview} onSubmit={event => {
     event.preventDefault();
     submit();
   }}>
@@ -280,7 +291,7 @@ function Composer({ target, request, fail, clearError, onSent, setSending, initi
     <input ref={picker} aria-label="Файлы" type="file" multiple accept=".pdf,.docx,.xlsx,.pptx,.txt,.md" hidden disabled={busy}
       onChange={chooseFiles} />
     <div className="chat-composer-main">
-      <button className="secondary icon-button chat-attach" type="button" disabled={busy}
+      <button ref={attach} className="secondary icon-button chat-attach" type="button" disabled={busy}
         onClick={() => { if (files.length) setPreview(true); else picker.current?.click(); }}
         aria-label="Добавить файлы" aria-description={fileLimits}><Icon name="clip" />{files.length > 0 && <Badge tone="info">{files.length}</Badge>}</button>
       <textarea rows={1} name="content" maxLength={4000} readOnly={busy} aria-label="Сообщение" placeholder="Сообщение…"
@@ -295,7 +306,11 @@ function Composer({ target, request, fail, clearError, onSent, setSending, initi
         aria-label="Отправить сообщение" title="Отправить сообщение"><Icon name="send" /></button>
     </div>
   </form>
-  {preview && <Dialog title={`Выбрано файлов: ${files.length}`} className="chat-file-dialog" closeDisabled={busy} close={() => setPreview(false)}>
+  {preview && <section className="chat-file-preview" aria-label={`Выбрано файлов: ${files.length}`} onKeyDown={event => {
+    if (event.key === 'Escape' && !busy) { event.stopPropagation(); closePreview(); }
+  }}>
+    <header className="chat-context-header"><h2 ref={fileTitle} tabIndex={-1}>Выбрано файлов: {files.length}</h2>
+      <CloseButton label="Закрыть" disabled={busy} onClick={closePreview} /></header>
     <form onSubmit={event => { event.preventDefault(); void send(); }}>
       {files.length > 0 && <ul className="selected-attachments pane-scroll" aria-label="Выбранные файлы">
         {files.map((file, index) => <li key={`${index}:${file.name}`}>
@@ -317,7 +332,7 @@ function Composer({ target, request, fail, clearError, onSent, setSending, initi
       </div>
       {feedback(true, issue || sendError, sendError && !issue ? () => void send() : undefined)}
     </form>
-  </Dialog>}
+  </section>}
   </>;
 }
 
@@ -353,7 +368,9 @@ function ChatMenu({menu, actions, close}: {menu: Menu; actions: ChatAction[]; cl
     const trigger = menu.trigger.getBoundingClientRect();
     const {width, height} = element.getBoundingClientRect();
     element.style.left = `${Math.max(8, Math.min(menu.point?.x ?? trigger.left, innerWidth - width - 8))}px`;
-    element.style.top = `${Math.max(8, Math.min(menu.point?.y ?? trigger.bottom, innerHeight - height - 8))}px`;
+    const below = menu.point?.y ?? trigger.bottom;
+    const top = below + height + 8 <= innerHeight ? below : (menu.point?.y ?? trigger.top) - height;
+    element.style.top = `${Math.max(8, Math.min(top, innerHeight - height - 8))}px`;
     element.querySelector('button')?.focus();
     const outside = (event: PointerEvent) => {
       const target = event.target as Node;
@@ -391,8 +408,10 @@ export function Chats({ people, userId, directRecipient, request, fail, clearErr
   const [management, setManagement] = useState<RoomManagement>();
   const [roomsRevision, setRoomsRevision] = useState(0);
   const [creating, setCreating] = useState(false);
-  const [newTopic, setNewTopic] = useState<{id: number; trigger: HTMLButtonElement}>();
-  const [roomDetails, setRoomDetails] = useState<number>();
+  const [newTopic, setNewTopic] = useState<{id: number; trigger: HTMLButtonElement; name: string}>();
+  const topicDrafts = useRef(new Map<number, string>());
+  const roomDrafts = useRef(new Map<number, RoomDraft>());
+  const [roomDetails, setRoomDetails] = useState<{ id: number; trigger: HTMLElement }>();
   const [menu, setMenu] = useState<Menu>();
   const [leaving, setLeaving] = useState<Channel>();
   const [leavingBusy, setLeavingBusy] = useState(false);
@@ -425,7 +444,7 @@ export function Chats({ people, userId, directRecipient, request, fail, clearErr
     .filter(room => !channels.some(subscribed => subscribed.id === room.id))
     .map<Channel>(room => ({...room, private: true, managed: true, canManage: true, member: false}))];
   const channel = target?.kind === 'channel' ? rooms.find(item => item.id === target.id) : undefined;
-  const details = rooms.find(item => item.id === roomDetails);
+  const details = rooms.find(item => item.id === roomDetails?.id);
   const topic = target?.kind === 'channel' ? target.topic : undefined;
   const readKey = target && (target.kind === 'direct' || topic !== undefined) ? chatKey(target) : undefined;
   const feed = useMessagePage('/messages', request, fail, refresh, access, offline);
@@ -734,6 +753,17 @@ export function Chats({ people, userId, directRecipient, request, fail, clearErr
   const activeMenu = channel ?? (target?.kind === 'direct' ? target : undefined);
   const loadingRows = !rows.length && !offline && (feed.busy || connection === 'connecting');
 
+  function closeRoomDetails() {
+    setRoomDetails(current => current === roomDetails ? undefined : current);
+    if (roomDetails) roomDrafts.current.delete(roomDetails.id);
+    requestAnimationFrame(() => {
+      if (document.querySelector('.chat-room-panel')) return;
+      const original = roomDetails?.trigger;
+      (original?.isConnected && original.getClientRects().length ? original : threadTitle.current ?? searchField.current)
+        ?.focus({ preventScroll: true });
+    });
+  }
+
   function closeSearch() {
     searchNavigation.current++;
     setSearchOpen(false);
@@ -756,7 +786,9 @@ export function Chats({ people, userId, directRecipient, request, fail, clearErr
       }});
   }
   if (menuItem && !('anchor' in menuItem)) {
-    actions.push({label: menuItem.canManage ? 'Управление' : 'Участники', run: () => setRoomDetails(menuItem.id)});
+    actions.push({label: menuItem.canManage ? 'Управление' : 'Участники', run: () => {
+      if (menu) setRoomDetails({ id: menuItem.id, trigger: menu.trigger });
+    }});
     if (menuItem.member !== false) actions.push({label: menuItem.kind === 'group' ? 'Покинуть группу' : 'Покинуть канал',
       danger: true, run: () => setLeaving(menuItem)});
   }
@@ -779,7 +811,7 @@ export function Chats({ people, userId, directRecipient, request, fail, clearErr
   return <section className="chats fjord-chat">
     <h2 className="sr-only">Чаты</h2>
     {connection !== 'ready' && <Feedback>{offline ? 'Восстанавливаем соединение…' : 'Подключаемся к чату…'}</Feedback>}
-    <div className={'panel chat-layout' + (detail && openThread ? ' chat-detail-open' : '')}>
+    <div className={'panel chat-layout' + (detail && openThread ? ' chat-detail-open' : '') + (details ? ' chat-room-open' : '')}>
       <aside className="chat-navigation" aria-label="Диалоги">
         <div className="chat-tools">
           <div className="chat-tools-row">
@@ -838,9 +870,22 @@ export function Chats({ people, userId, directRecipient, request, fail, clearErr
                     });
                   }}
                   choose={(value, button) => {
-                    if (value === null) setNewTopic({ id: row.item.id, trigger: button });
+                    if (value === null) setNewTopic(current => current?.id === row.item.id ? undefined :
+                      { id: row.item.id, trigger: button, name: topicDrafts.current.get(row.item.id) ?? '' });
                     else show({ kind: 'channel', id: row.item.id, topic: value }, button);
-                  }} />;
+                  }} topicForm={newTopic?.id === row.item.id ? <CreateTopic id={newTopic.id} name={newTopic.name} request={request}
+                    change={name => { topicDrafts.current.set(newTopic.id, name); setNewTopic({ ...newTopic, name }); }}
+                    close={discard => {
+                      if (discard) topicDrafts.current.delete(newTopic.id);
+                      setNewTopic(undefined);
+                      newTopic.trigger.focus({ preventScroll: true });
+                    }} created={name => {
+                      topicDrafts.current.delete(newTopic.id);
+                      show({ kind: 'channel', id: newTopic.id, topic: name }, newTopic.trigger);
+                      setNewTopic(undefined);
+                      changedRoom();
+                      requestAnimationFrame(() => threadTitle.current?.focus({ preventScroll: true }));
+                    }} /> : undefined} />;
             })}
           </ul>
           {!offline && !loadingRows && !rows.length && <Feedback tone="empty">Чатов пока нет.</Feedback>}
@@ -857,7 +902,8 @@ export function Chats({ people, userId, directRecipient, request, fail, clearErr
           {!searchOpen && target && <RoomAvatar name={title} avatar={channel?.avatar} />}
           <div className="thread-name">
             <h3 ref={threadTitle} tabIndex={-1}>{!searchOpen && channel ?
-              <button className="thread-room-title" type="button" onClick={() => setRoomDetails(channel.id)}>{title}</button> : title}</h3>
+              <button className="thread-room-title" type="button" aria-expanded={details?.id === channel.id}
+                onClick={event => setRoomDetails({ id: channel.id, trigger: event.currentTarget })}>{title}</button> : title}</h3>
             {!searchOpen && channel && <div className="thread-subtitle">
               <span>{channel.member === false ? 'Управление' : channel.kind === 'group' ? 'Группа' :
                 topic !== undefined ? topic || 'Общий чат' : 'Канал'}</span>
@@ -892,6 +938,8 @@ export function Chats({ people, userId, directRecipient, request, fail, clearErr
             else drafts.current.delete(composerKey);
           }} />}
       </section>
+      {details && <RoomDetails key={details.id} room={details} people={people} userId={userId} request={request}
+        close={closeRoomDetails} changed={changedRoom} drafts={roomDrafts.current} />}
     </div>
     {menu && actions.length > 0 && <ChatMenu menu={menu} actions={actions} close={closeMenu} />}
     {creating && <CreateRoom people={people.filter(person => person.id !== userId)} management={management} request={request}
@@ -903,13 +951,6 @@ export function Chats({ people, userId, directRecipient, request, fail, clearErr
         show({kind: 'channel', id, topic: kind === 'group' ? '' : firstTopic});
         changedRoom();
       }} />}
-    {newTopic && <CreateTopic id={newTopic.id} request={request} close={() => setNewTopic(undefined)} created={name => {
-      show({ kind: 'channel', id: newTopic.id, topic: name }, newTopic.trigger);
-      setNewTopic(undefined);
-      changedRoom();
-    }} />}
-    {details && <RoomDetails key={details.id} room={details} people={people} userId={userId} request={request}
-      close={() => setRoomDetails(undefined)} changed={changedRoom} />}
     {leaving && <Dialog title={leaving.kind === 'group' ? 'Покинуть группу?' : 'Покинуть канал?'} close={() => {if (!leavingBusy) setLeaving(undefined);}}>
       <p>{leaving.name}. После выхода история и вложения будут недоступны.</p>
       <div className="actions"><button className="secondary" type="button" disabled={leavingBusy} onClick={() => setLeaving(undefined)}>Отмена</button>

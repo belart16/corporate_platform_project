@@ -1,7 +1,7 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { RoomAvatar, type Channel, type Contact } from './chat-list';
 import type { Request } from './chat-history';
-import { Dialog, Feedback, Icon, SearchField } from './ui';
+import { CloseButton, Dialog, Feedback, Icon, SearchField } from './ui';
 
 export type RoomPerson = Contact & { chat_ready: boolean; director: boolean };
 type ManagedRoom = Channel & { created_by: string; department_id: string | null };
@@ -72,6 +72,20 @@ export function CreateRoom({people, management, request, close, created}: {peopl
   const [query, setQuery] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [confirmClose, setConfirmClose] = useState(false);
+  const formFocus = useRef<HTMLElement | null>(null);
+  const changed = Boolean(name || avatar || departmentId || firstTopic || historyForNewMembers || members.length);
+  function closeForm() {
+    if (busy) return;
+    if (!changed) { close(); return; }
+    if (confirmClose) { keepEditing(); return; }
+    formFocus.current = document.activeElement as HTMLElement | null;
+    setConfirmClose(true);
+  }
+  function keepEditing() {
+    setConfirmClose(false);
+    formFocus.current?.focus({ preventScroll: true });
+  }
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (!kind || busy) return;
@@ -87,8 +101,9 @@ export function CreateRoom({people, management, request, close, created}: {peopl
     finally { setBusy(false); }
   }
   return <Dialog title={!kind ? 'Новый чат' : selecting ? 'Добавить участников' : kind === 'group' ? 'Новая группа' : 'Новый канал'}
-    className={selecting ? 'room-participant-dialog' : undefined} close={() => { if (!busy) close(); }}>
+    className={selecting ? 'room-participant-dialog' : undefined} close={closeForm} closeDisabled={busy}>
     {error && <Feedback tone="error">{error}</Feedback>}
+    {confirmClose && <DiscardRoomEdits keep={keepEditing} discard={close} />}
     {!kind ? <div className="room-choices">
       <button className="secondary" type="button" onClick={() => setKind('group')}><Icon name="people" />Создать группу</button>
       {!!management?.departments.length && <button className="secondary" type="button" onClick={() => setKind('channel')}>
@@ -113,17 +128,21 @@ export function CreateRoom({people, management, request, close, created}: {peopl
             <RoomAvatar name={person.display_name} />{person.display_name}</label>
         </li>)}</ul>
       </>}
-      <div className="actions"><button className="secondary" type="button" disabled={busy} onClick={() => selecting ? setSelecting(false) : close()}>
+      <div className="actions"><button className="secondary" type="button" disabled={busy} onClick={() => selecting ? setSelecting(false) : closeForm()}>
         {selecting ? 'Назад' : 'Отмена'}</button><button disabled={busy || (kind === 'channel' && !firstTopic.trim())}>{selecting ? 'Создать' : 'Далее'}</button></div>
     </form>}
   </Dialog>;
 }
 
-export function CreateTopic({ id, request, close, created }: { id: number; request: Request; close: () => void; created: (name: string) => void }) {
-  const [name, setName] = useState('');
+export function CreateTopic({ id, name, change, request, close, created }: { id: number; name: string; change: (name: string) => void;
+  request: Request; close: (discard?: boolean) => void; created: (name: string) => void }) {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  return <Dialog title="Новая тема" close={() => { if (!busy) close(); }}>
+  const field = useRef<HTMLInputElement>(null);
+  useLayoutEffect(() => { field.current?.focus(); }, []);
+  return <section className="chat-topic-editor" aria-label="Новая тема" onKeyDown={event => {
+    if (event.key === 'Escape' && !busy) { event.stopPropagation(); close(); }
+  }}>
     <form className="room-form" onSubmit={async event => {
       event.preventDefault();
       if (busy || !name.trim()) return;
@@ -133,24 +152,56 @@ export function CreateTopic({ id, request, close, created }: { id: number; reque
       catch (reason) { setError(reason instanceof Error ? reason.message : 'Не удалось создать тему.'); }
       finally { setBusy(false); }
     }}>
-      <label>Название темы<input autoFocus required maxLength={60} value={name} onChange={event => setName(event.target.value)} /></label>
+      <label>Название темы<input ref={field} required maxLength={60} value={name} onChange={event => change(event.target.value)} /></label>
       {error && <Feedback tone="error">{error}</Feedback>}
-      <div className="actions"><button className="secondary" type="button" disabled={busy} onClick={close}>Отмена</button>
+      <div className="actions"><button className="secondary" type="button" disabled={busy} onClick={() => close(true)}>Отмена</button>
         <button disabled={busy || !name.trim()}>Создать тему</button></div>
     </form>
-  </Dialog>;
+  </section>;
 }
 
-export function RoomDetails({room, people, userId, request, close, changed}: {room: Channel; people: RoomPerson[]; userId: string;
-  request: Request; close: () => void; changed: () => void}) {
-  const [name, setName] = useState(room.name);
-  const [avatar, setAvatar] = useState(room.avatar ?? null);
-  const [history, setHistory] = useState(room.historyForNewMembers ?? false);
+function DiscardRoomEdits({ keep, discard }: { keep: () => void; discard: () => void }) {
+  const keepEditing = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => { keepEditing.current?.focus(); }, []);
+  return <div className="room-discard">
+    <p role="status">Есть несохранённые изменения.</p>
+    <div className="actions">
+      <button ref={keepEditing} className="secondary" type="button" onClick={keep}>Продолжить редактирование</button>
+      <button className="secondary danger" type="button" onClick={discard}>Отбросить и закрыть</button>
+    </div>
+  </div>;
+}
+
+export type RoomDraft = { name: string; avatar: string | null; history: boolean; person: string };
+
+export function RoomDetails({room, people, userId, request, close, changed, drafts}: {room: Channel; people: RoomPerson[]; userId: string;
+  request: Request; close: () => void; changed: () => void; drafts: Map<number, RoomDraft>}) {
+  const draft = drafts.get(room.id);
+  const [name, setName] = useState(draft?.name ?? room.name);
+  const [avatar, setAvatar] = useState(draft ? draft.avatar : room.avatar ?? null);
+  const [history, setHistory] = useState(draft?.history ?? room.historyForNewMembers ?? false);
   const [members, setMembers] = useState<RoomPerson[]>();
-  const [person, setPerson] = useState('');
+  const [person, setPerson] = useState(draft?.person ?? '');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [revision, setRevision] = useState(0);
+  const [confirmClose, setConfirmClose] = useState(false);
+  const title = useRef<HTMLHeadingElement>(null);
+  const titleId = useId();
+  useLayoutEffect(() => { title.current?.focus({ preventScroll: true }); }, []);
+  const dirty = Boolean(room.canManage && (name !== room.name || avatar !== (room.avatar ?? null) ||
+    history !== (room.historyForNewMembers ?? false) || person));
+  useLayoutEffect(() => {
+    if (dirty) drafts.set(room.id, { name, avatar, history, person });
+    else drafts.delete(room.id);
+  }, [dirty, drafts, room.id, name, avatar, history, person]);
+  function closePanel() {
+    if (busy) return;
+    if (dirty) {
+      setConfirmClose(current => !current);
+      if (confirmClose) title.current?.focus({ preventScroll: true });
+    } else close();
+  }
   const prefix = '/channel-management/' + room.id;
   const membersPath = room.canManage ? prefix + '/members' : '/channels/' + room.id + '/members';
   useEffect(() => {
@@ -172,7 +223,17 @@ export function RoomDetails({room, people, userId, request, close, changed}: {ro
     finally { setBusy(false); }
   }
   const isDirector = people.some(item => item.id === userId && item.director);
-  return <Dialog title={room.name} close={() => { if (!busy) close(); }}>
+  return <section className="chat-room-panel" aria-labelledby={titleId} onKeyDown={event => {
+    if (event.key === 'Escape' && !event.defaultPrevented) { event.stopPropagation(); closePanel(); }
+  }}>
+    <header className="chat-context-header"><h2 ref={title} id={titleId} tabIndex={-1}>{room.name}</h2>
+      <CloseButton label="Закрыть" disabled={busy} onClick={closePanel} />
+    </header>
+    <div className="chat-room-body pane-scroll">
+    {confirmClose && <DiscardRoomEdits keep={() => {
+      setConfirmClose(false);
+      title.current?.focus({ preventScroll: true });
+    }} discard={close} />}
     {error && <Feedback tone="error">{error}</Feedback>}
     {room.canManage ? <form className="room-form" onSubmit={event => {
       event.preventDefault();
@@ -199,5 +260,6 @@ export function RoomDetails({room, people, userId, request, close, changed}: {ro
         </select></label><button className="secondary" disabled={busy || !person}>Добавить участника</button>
       </form>}
     </section>}
-  </Dialog>;
+    </div>
+  </section>;
 }

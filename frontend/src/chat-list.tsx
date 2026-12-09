@@ -91,10 +91,11 @@ export function DirectEntry({ item, active, disabled, unread, pinned, menu, choo
   </li>;
 }
 
-export function ChannelEntry({ channel, expanded, active, latest, unread, pinned, disabled, menu, request, fail, toggle, choose, revision }: {
+export function ChannelEntry({ channel, expanded, active, latest, unread, pinned, disabled, menu, request, fail, toggle, choose, revision, topicForm }: {
   channel: Channel; expanded: boolean; active?: ChannelChat; latest?: Message; unread: TopicUnread[]; pinned: boolean; disabled: boolean;
   choose: (topic: string | null, button: HTMLButtonElement) => void;
   menu: RowMenu; request: Request; fail: (error: unknown) => void; toggle: (button: HTMLButtonElement) => void; revision: number;
+  topicForm?: React.ReactNode;
 }) {
   const [topics, setTopics] = useState<string[]>();
   const expandable = channel.kind !== 'group' && channel.member !== false;
@@ -137,9 +138,10 @@ export function ChannelEntry({ channel, expanded, active, latest, unread, pinned
           </button>
         </li>;
       })}
-      <li><button className="chat-topic-row chat-create-topic" type="button" disabled={disabled} onClick={event => choose(null, event.currentTarget)}>
+      <li><button className="chat-topic-row chat-create-topic" type="button" aria-expanded={Boolean(topicForm)}
+        disabled={disabled} onClick={event => choose(null, event.currentTarget)}>
         <Icon name="plus" />Новая тема
-      </button></li>
+      </button>{topicForm}</li>
     </ul>}
   </li>;
 }
