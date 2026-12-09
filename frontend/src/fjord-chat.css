@@ -25,14 +25,19 @@
 }
 
 .fjord-chat .chat-navigation { border-inline-end: 1px solid var(--line); }
-.fjord-chat .chat-tools { border-bottom: 1px solid var(--line); padding: var(--space-2) var(--space-3); }
+.fjord-chat .chat-tools { border-bottom: 1px solid var(--line); padding: var(--space-2) var(--pane-inset); }
 .fjord-chat .chat-tools-row,
-.fjord-chat .chat-search,
-.fjord-chat .chat-tabs { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
+.fjord-chat .chat-search { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
 .fjord-chat .chat-search { flex: 1; }
-.fjord-chat .chat-tabs { flex-wrap: wrap; gap: var(--space-1); margin-block-start: var(--space-2); }
-.fjord-chat .chat-tabs button { font-size: .9375rem; padding-inline: var(--space-2); border-color: transparent; min-height: 2.25rem; }
-.fjord-chat .chat-tabs button[aria-pressed="true"] { color: var(--accent-ink); background: var(--selected); border-color: var(--control); }
+.fjord-chat .chat-tabs { margin-block-start: var(--space-2); }
+.fjord-chat .chat-tabs button { padding-inline: var(--space-2); }
+.chat-list-skeleton > div { display: flex; align-items: center; gap: var(--space-2); min-height: 3.75rem;
+  padding-inline: var(--pane-inset); border-bottom: 1px solid var(--line); }
+.chat-list-skeleton span { display: block; background: var(--quiet); border-radius: 1rem; }
+.chat-list-skeleton > div > span { width: 2rem; height: 2rem; flex: none; }
+.chat-list-skeleton > div > div { flex: 1; }
+.chat-list-skeleton > div > div span { width: 60%; height: .625rem; }
+.chat-list-skeleton > div > div span + span { width: 83%; margin-block-start: var(--space-2); }
 
 .fjord-chat .chat-sidebar-scroll,
 .fjord-chat .chat-history {
@@ -55,7 +60,7 @@
   gap: var(--space-2);
   width: 100%;
   min-width: 0;
-  padding: var(--space-2) var(--space-3);
+  padding: var(--space-2) var(--pane-inset);
   border-radius: 0;
   background: transparent;
   color: var(--text);
@@ -71,7 +76,7 @@
 .fjord-chat .chat-row-text strong { font-weight: 550; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .fjord-chat .chat-private { display: inline-flex; margin-inline-start: var(--space-1); color: var(--muted); vertical-align: middle; }
 .fjord-chat .chat-private .icon { width: .875rem; height: .875rem; }
-.fjord-chat .chat-row-text small { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 400; }
+.fjord-chat .chat-row-text small { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--muted); font-weight: 400; }
 .fjord-chat .chat-row-aside { flex: 0 0 auto; display: grid; justify-items: end; grid-template-rows: 1.125rem minmax(1rem,auto); gap: 2px; }
 .fjord-chat .chat-row-aside time { grid-row: 1; color: var(--muted); font-size: .8125rem; font-weight: 400; font-variant-numeric: tabular-nums; }
 .fjord-chat .chat-row-indicators { grid-row: 2; display: flex; align-items: center; gap: var(--space-1); }
@@ -94,7 +99,7 @@
   flex: none;
   align-items: center;
   gap: var(--space-3);
-  padding: var(--space-2) var(--space-3);
+  padding: var(--space-2) var(--pane-inset);
   min-height: 3.75rem;
   border-bottom: 1px solid var(--line);
 }
@@ -110,6 +115,9 @@
 .fjord-chat .chat-history { background: var(--sidebar); padding: var(--space-3) var(--space-4); }
 .fjord-chat .chat-history:focus-visible { outline-offset: -3px; }
 .fjord-chat .chat-history > button { display: block; margin: 0 auto var(--space-2); }
+.chat-new-messages { display: flex; flex: none; justify-content: flex-end; padding: var(--space-1) var(--pane-inset);
+  background: var(--sidebar); }
+.chat-new-messages button.secondary { background: var(--selected); }
 .fjord-chat .chat-no-target { display: grid; min-height: 100%; place-items: center; }
 .fjord-chat .chat-no-target .feedback { border: 0; background: transparent; }
 .fjord-chat .message-list { width: 100%; }
@@ -123,7 +131,7 @@
 .fjord-chat .message-bubble {
   width: fit-content;
   max-width: min(85%, 66ch);
-  padding: var(--space-2) var(--space-3);
+  padding: var(--space-2) var(--pane-inset);
   border-radius: var(--radius-control) var(--radius-control) var(--radius-control) 4px;
   background: var(--surface);
   overflow-wrap: anywhere;
@@ -145,13 +153,16 @@
 }
 .fjord-chat .chat-composer-main {
   display: grid;
-  grid-template-columns: 2.75rem minmax(0, 1fr) 2.75rem;
-  column-gap: var(--space-2);
-  row-gap: var(--space-1);
+  grid-template-columns: var(--toolbar-height) minmax(0, 1fr) var(--toolbar-height);
   align-items: end;
-  justify-items: stretch;
+  padding-inline: 2px;
+  border: 1px solid var(--control);
+  border-radius: var(--radius-control);
+  background: var(--surface);
 }
-.fjord-chat .chat-composer-main > .icon-button { width: 2.75rem; height: 2.75rem; }
+.fjord-chat .chat-composer-main:has(textarea:focus-visible) { outline: 3px solid var(--focus); outline-offset: 3px; }
+.fjord-chat .chat-composer-main > .icon-button { width: var(--toolbar-height); height: var(--toolbar-height); min-height: 0;
+  margin-block-end: calc((var(--control-height) - var(--toolbar-height)) / 2 - 1px); border-radius: calc(var(--radius-control) - 3px); }
 .fjord-chat .chat-attach { grid-row: 1; grid-column: 1; position: relative; background: transparent; border-color: transparent; }
 .chat-attach .badge { position: absolute; inset: .125rem .0625rem auto auto; padding: 0 .25rem; font-size: .6875rem; }
 .fjord-chat .fjord-composer textarea {
@@ -159,19 +170,28 @@
   grid-column: 2;
   resize: none;
   field-sizing: content;
-  min-height: 2.75rem;
+  min-height: calc(var(--control-height) - 2px);
   max-height: min(60dvh, 30rem);
   height: auto;
   font-size: 1rem;
   line-height: 1.375rem;
-  padding-block: 10px;
+  padding: 10px var(--space-2);
+  border: 0;
+  background: transparent;
   overflow-y: auto;
   scrollbar-width: none;
 }
+.fjord-chat .fjord-composer textarea:focus-visible { outline: none; }
 .fjord-chat .chat-send { grid-row: 1; grid-column: 3; }
+.chat-send-status { margin: 0; color: var(--muted); font-size: var(--type-small); }
+.chat-send-error { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); width: 100%; }
+.chat-send-error .feedback { flex: 1 1 12rem; margin: 0; }
+.fjord-composer button[aria-disabled="true"], .chat-file-dialog button[aria-disabled="true"] {
+  opacity: .66; cursor: default; background-color: var(--primary);
+}
 .chat-file-dialog { max-width: 27rem; }
 .chat-file-dialog .selected-attachments { inline-size: 100%; max-height: 30dvh; }
-.chat-file-dialog .selected-attachments li { justify-content: flex-start; }
+.chat-file-dialog .selected-attachments li { justify-content: flex-start; border-block-end: 1px solid var(--line); }
 .chat-file-dialog .selected-attachments li > div { flex: 1; }
 .chat-file-dialog .selected-attachments .icon-button { min-height: 2rem; width: 2rem; border-color: transparent; }
 .chat-file-symbol { display: grid; place-items: center; flex: none; width: 2.5rem; height: 2.5rem;
@@ -183,7 +203,7 @@
 .chat-file-caption textarea:focus-visible { outline: none; }
 
 .chat-action-menu { position: fixed; z-index: 20; inline-size: min(15rem, calc(100vw - 1rem)); padding: var(--space-1);
-  display: grid; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-control); box-shadow: var(--shadow-dialog); }
+  display: grid; background: var(--surface); border: 1px solid var(--panel-line); border-radius: var(--radius-control); box-shadow: var(--shadow-dialog); }
 .chat-action-menu button.secondary { justify-content: start; padding-inline: var(--space-3); text-align: start;
   border-color: transparent; min-height: 2.5rem; font-weight: 500; }
 .chat-action-menu button.secondary:hover { background: var(--selected); }
@@ -233,4 +253,10 @@
   .fjord-chat .thread-head { gap: var(--space-2); }
   .fjord-chat .thread-head .avatar { display: none; }
   .fjord-chat .chat-history { padding-inline: var(--space-2); }
+  .fjord-chat .chat-composer-main { grid-template-columns: var(--control-height) minmax(0, 1fr) var(--control-height); }
+  .fjord-chat .chat-composer-main > .icon-button { width: var(--control-height); height: var(--control-height);
+    margin-block: -1px; padding: 3px; background-clip: content-box; }
+  .fjord-chat .chat-search .search-submit { inset-inline-start: 0; width: var(--control-height); min-height: var(--control-height); }
+  .fjord-chat .chat-search input { padding-inline-start: calc(var(--control-height) + var(--space-1)); }
+  .chat-file-dialog .selected-attachments .icon-button { min-height: var(--control-height); width: var(--control-height); }
 }

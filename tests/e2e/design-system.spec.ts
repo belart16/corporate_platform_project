@@ -105,5 +105,14 @@ test('EN-008 сотрудник открывает личный чат из сп
   await card.getByRole('button', { name: 'Написать' }).click();
   expect((await opened).status()).toBe(200);
   await expect(page.getByRole('heading', { name: 'Исполнитель', exact: true })).toBeVisible();
-  await expect(page.getByRole('textbox', { name: 'Сообщение' })).toBeVisible();
+  const message = page.getByRole('textbox', { name: 'Сообщение' });
+  await expect(message).toBeVisible();
+  const composer = page.locator('.chat-composer-main');
+  await expect(composer).toHaveCSS('border-top-style', 'solid');
+  await expect(composer).toHaveCSS('height', '44px');
+  await expect(message).toHaveCSS('border-top-width', '0px');
+  await message.fill('Длинный черновик с переносами\n'.repeat(60));
+  expect(await message.evaluate(node => node.scrollHeight > node.clientHeight)).toBe(true);
+  await message.clear();
+  await expect(composer).toHaveCSS('height', '44px');
 });

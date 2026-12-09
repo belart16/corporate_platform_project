@@ -49,6 +49,7 @@ function ChatMessages({ messages, channels, focus, open, read, page, returnPosit
   const list = useRef<HTMLDivElement>(null);
   const focused = useRef<HTMLDivElement>(null);
   const nearEnd = useRef(true);
+  const [unseenAfter, setUnseenAfter] = useState<number>();
   const restored = useRef(false);
   const olderAnchor = useRef<{ row: HTMLElement; offset: number }>(null);
   const loadingOlder = useRef(false);
@@ -56,6 +57,7 @@ function ChatMessages({ messages, channels, focus, open, read, page, returnPosit
   const latest = messages.at(-1)?.id;
   const oldest = messages[0]?.id;
   const historyLoaded = page?.loaded;
+  const hasNew = !open && focus === undefined && unseenAfter !== undefined && messages.some(message => message.id > unseenAfter);
   useLayoutEffect(() => {
     const pane = list.current;
     const anchor = olderAnchor.current;
@@ -113,9 +115,11 @@ function ChatMessages({ messages, channels, focus, open, read, page, returnPosit
     try { if (!await page.older()) olderAnchor.current = null; }
     finally { loadingOlder.current = false; }
   }
-  return <div className="chat-history pane-scroll" ref={list} tabIndex={0} role="region" aria-label="История сообщений" onScroll={event => {
+  return <><div className="chat-history pane-scroll" ref={list} tabIndex={0} role="region" aria-label="История сообщений" onScroll={event => {
     const pane = event.currentTarget;
-    nearEnd.current = pane.scrollHeight - pane.clientHeight - pane.scrollTop < 48;
+    const atEnd = pane.scrollHeight - pane.clientHeight - pane.scrollTop < 48;
+    if (atEnd !== nearEnd.current) setUnseenAfter(atEnd ? undefined : latest);
+    nearEnd.current = atEnd;
     if (olderAnchor.current) rememberVisibleRow(pane);
     if (!open && pane.scrollTop <= 24 && !nearEnd.current) void loadOlder();
   }} onWheel={event => {
@@ -155,7 +159,17 @@ function ChatMessages({ messages, channels, focus, open, read, page, returnPosit
         </div>
       </li>;
     })}</ul>}
-  </div>;
+  </div>
+    <span className="sr-only" role="status">{hasNew ? 'В чате есть новые сообщения' : ''}</span>
+    {hasNew && <div className="chat-new-messages"><button className="secondary" type="button" onClick={() => {
+      const pane = list.current;
+      if (!pane) return;
+      pane.focus({ preventScroll: true });
+      pane.scrollTop = pane.scrollHeight;
+      nearEnd.current = true;
+      setUnseenAfter(undefined);
+    }}>К новым сообщениям</button></div>}
+  </>;
 }
 
 function Composer({ target, request, fail, clearError, onSent, setSending, initialDraft, saveDraft }: {
@@ -168,7 +182,9 @@ function Composer({ target, request, fail, clearError, onSent, setSending, initi
   const [content, setContent] = useState(initialDraft?.content ?? '');
   const [busy, setBusy] = useState(false);
   const [preview, setPreview] = useState(false);
-  const [uploadError, setUploadError] = useState('');
+  const [sendError, setSendError] = useState('');
+  const [status, setStatus] = useState('');
+  const sending = useRef(false);
   const picker = useRef<HTMLInputElement>(null);
   const extraPicker = useRef<HTMLInputElement>(null);
   const pending = useRef<PendingMessage>(initialDraft?.pending ?? null);
@@ -180,12 +196,14 @@ function Composer({ target, request, fail, clearError, onSent, setSending, initi
 
   function updateFiles(items: File[]) {
     setFiles(items);
-    setUploadError('');
+    setSendError('');
     rememberDraft(content, items);
   }
 
   function updateContent(value: string) {
     setContent(value);
+    setSendError('');
+    setStatus('');
     rememberDraft(value, files);
   }
 
@@ -196,46 +214,76 @@ function Composer({ target, request, fail, clearError, onSent, setSending, initi
   }
 
   async function send() {
-    if (busy || issue || (!content.trim() && !files.length)) return;
+    if (sending.current || issue || (!content.trim() && !files.length)) return;
     const destination = target.kind === 'direct' ? { replyTo: target.anchor } :
       target.kind === 'channel' ? { channelId: target.id, topic: target.topic } : { recipientId: target.person.id };
     const submission = messageRequest(content, destination, pending.current, files);
     pending.current = submission.pending;
     rememberDraft(content, files);
+    sending.current = true;
     setBusy(true);
     setSending(true);
-    setUploadError('');
+    setSendError('');
+    setStatus(files.length ? 'Отправляем файлы…' : 'Отправляем сообщение…');
     clearError();
+    let accepted = false;
     try {
       const delivery = await request<{ id: number }>(submission.path, 'POST', submission.body, submission.pending.key);
+      accepted = true;
       setFiles([]);
       setContent('');
       setPreview(false);
       saveDraft({ content: '', files: [] });
       pending.current = null;
+      setStatus('Отправлено. Обновляем переписку…');
       await onSent(delivery.id);
+      setStatus('');
     } catch (error) {
-      if (preview && !accessDenied(error) && !(error instanceof Error && 'status' in error && error.status === 401)) {
-        setUploadError(error instanceof Error ? error.message : 'Не удалось отправить вложения.');
-      } else {
+      if (typeof error === 'object' && error && 'status' in error && error.status === 401) {
+        setStatus('');
+        fail(error);
+      } else if (accepted) {
+        setStatus('Отправлено. Не удалось обновить переписку.');
+      } else if (accessDenied(error)) {
+        setStatus('');
         setPreview(false);
         fail(error);
+      } else {
+        setStatus('');
+        setSendError(error instanceof Error && 'status' in error ? error.message : 'Проверьте соединение и повторите отправку.');
       }
     }
-    finally { setBusy(false); setSending(false); }
+    finally { sending.current = false; setBusy(false); setSending(false); }
   }
+
+  function submit() {
+    if (sending.current) return;
+    if (files.length) setPreview(true); else void send();
+  }
+
+  const feedback = (showStatus: boolean, problem?: string, retry?: () => void) => <>
+    <p className={showStatus && status ? 'chat-send-status' : 'sr-only'} role="status">{showStatus && status}</p>
+    {problem && <div className="chat-send-error">
+      <Feedback tone="error">{issue || `Не удалось отправить. ${problem}`}</Feedback>
+      {retry && <button className="secondary" type="button" onClick={event => {
+        event.currentTarget.form?.querySelector<HTMLButtonElement>('button[type="submit"]')?.focus();
+        retry();
+      }}>Повторить отправку</button>}
+    </div>}
+  </>;
 
   return <><form className="fjord-composer" onSubmit={event => {
     event.preventDefault();
-    if (files.length) setPreview(true); else void send();
+    submit();
   }}>
+    {feedback(!preview, preview ? undefined : sendError, sendError && !issue ? submit : undefined)}
     <input ref={picker} aria-label="Файлы" type="file" multiple accept=".pdf,.docx,.xlsx,.pptx,.txt,.md" hidden disabled={busy}
       onChange={chooseFiles} />
     <div className="chat-composer-main">
       <button className="secondary icon-button chat-attach" type="button" disabled={busy}
         onClick={() => { if (files.length) setPreview(true); else picker.current?.click(); }}
         aria-label="Добавить файлы" aria-description={fileLimits}><Icon name="clip" />{files.length > 0 && <Badge tone="info">{files.length}</Badge>}</button>
-      <textarea rows={1} name="content" maxLength={4000} disabled={busy} aria-label="Сообщение" placeholder="Сообщение…"
+      <textarea rows={1} name="content" maxLength={4000} readOnly={busy} aria-label="Сообщение" placeholder="Сообщение…"
         value={content} onChange={event => updateContent(event.target.value)}
         onKeyDown={event => {
           if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229 ||
@@ -243,11 +291,11 @@ function Composer({ target, request, fail, clearError, onSent, setSending, initi
           event.preventDefault();
           event.currentTarget.form?.requestSubmit();
         }} />
-      <button className="icon-button chat-send" type="submit" disabled={busy || (!content.trim() && !files.length)}
+      <button className="icon-button chat-send" type="submit" aria-disabled={busy || (!content.trim() && !files.length)}
         aria-label="Отправить сообщение" title="Отправить сообщение"><Icon name="send" /></button>
     </div>
   </form>
-  {preview && <Dialog title={`Выбрано файлов: ${files.length}`} className="chat-file-dialog" close={() => { if (!busy) setPreview(false); }}>
+  {preview && <Dialog title={`Выбрано файлов: ${files.length}`} className="chat-file-dialog" closeDisabled={busy} close={() => setPreview(false)}>
     <form onSubmit={event => { event.preventDefault(); void send(); }}>
       {files.length > 0 && <ul className="selected-attachments pane-scroll" aria-label="Выбранные файлы">
         {files.map((file, index) => <li key={`${index}:${file.name}`}>
@@ -262,12 +310,12 @@ function Composer({ target, request, fail, clearError, onSent, setSending, initi
       <input ref={extraPicker} aria-label="Дополнительные файлы" type="file" multiple accept=".pdf,.docx,.xlsx,.pptx,.txt,.md"
         hidden disabled={busy} onChange={chooseFiles} />
       <div className="chat-file-caption">
-        <textarea rows={2} maxLength={4000} aria-label="Подпись" placeholder="Добавить подпись" disabled={busy}
+        <textarea rows={2} maxLength={4000} aria-label="Подпись" placeholder="Добавить подпись" readOnly={busy}
           value={content} onChange={event => updateContent(event.target.value)} />
-        <button className="icon-button" type="submit" disabled={busy || Boolean(issue) || (!files.length && !content.trim())}
+        <button className="icon-button" type="submit" aria-disabled={busy || Boolean(issue) || (!files.length && !content.trim())}
           aria-label="Отправить файлы"><Icon name="send" /></button>
       </div>
-      {(issue || uploadError) && <Feedback tone="error">{issue || uploadError}</Feedback>}
+      {feedback(true, issue || sendError, sendError && !issue ? () => void send() : undefined)}
     </form>
   </Dialog>}
   </>;
@@ -293,7 +341,7 @@ function accessDenied(error: unknown) {
   return typeof error === 'object' && error && 'status' in error && (error.status === 403 || error.status === 404);
 }
 
-type Menu = { item: Channel | DirectChat; trigger: HTMLElement; point?: {x: number; y: number} };
+type Menu = { item: Channel | DirectChat; trigger: HTMLElement; point?: {x: number; y: number}; toggle?: boolean };
 
 type ChatAction = {label: string; run: () => void; danger?: boolean};
 
@@ -307,7 +355,10 @@ function ChatMenu({menu, actions, close}: {menu: Menu; actions: ChatAction[]; cl
     element.style.left = `${Math.max(8, Math.min(menu.point?.x ?? trigger.left, innerWidth - width - 8))}px`;
     element.style.top = `${Math.max(8, Math.min(menu.point?.y ?? trigger.bottom, innerHeight - height - 8))}px`;
     element.querySelector('button')?.focus();
-    const outside = (event: PointerEvent) => { if (!element.contains(event.target as Node)) close(); };
+    const outside = (event: PointerEvent) => {
+      const target = event.target as Node;
+      if (!element.contains(target) && !(menu.toggle && menu.trigger.contains(target))) close();
+    };
     document.addEventListener('pointerdown', outside);
     return () => document.removeEventListener('pointerdown', outside);
   }, [menu, close]);
@@ -469,7 +520,9 @@ export function Chats({ people, userId, directRecipient, request, fail, clearErr
         if (!active || version !== revision) return;
         setChannels(items);
         setChannelsChecked(true);
-        setTarget(current => current?.kind === 'channel' && !items.some(item => item.id === current.id) ? undefined : current);
+        // A management view has no topic and is authorized through the management catalog.
+        setTarget(current => current?.kind === 'channel' && current.topic !== undefined &&
+          !items.some(item => item.id === current.id) ? undefined : current);
       }).catch(error => {
         if (active && version === revision) { catalogRequested = false; fail(error); }
       });
@@ -679,6 +732,14 @@ export function Chats({ people, userId, directRecipient, request, fail, clearErr
   const composerKey = composerTarget && chatKey(composerTarget);
   const openThread = searchOpen || Boolean(composerTarget || channel);
   const activeMenu = channel ?? (target?.kind === 'direct' ? target : undefined);
+  const loadingRows = !rows.length && !offline && (feed.busy || connection === 'connecting');
+
+  function closeSearch() {
+    searchNavigation.current++;
+    setSearchOpen(false);
+    setSearchPosition(undefined);
+    requestAnimationFrame(() => (target ? threadTitle.current : searchField.current)?.focus({ preventScroll: true }));
+  }
 
   const closeMenu = useCallback(() => {
     setMenu(current => { current?.trigger.focus({preventScroll: true}); return undefined; });
@@ -742,12 +803,17 @@ export function Chats({ people, userId, directRecipient, request, fail, clearErr
             <button className="icon-button secondary" type="button" aria-label="Новый чат" title="Новый чат"
               disabled={sending} onClick={() => {changedRoom(); setCreating(true);}}><Icon name="plus" /></button>
           </div>
-          <div className="chat-tabs" role="group" aria-label="Тип чата">
+          <div className="workspace-filters chat-tabs" role="group" aria-label="Тип чата">
             {filters.map(([id, name]) => <button key={id} className="secondary" type="button" aria-pressed={filter === id}
               onClick={() => setFilter(id)}>{name}</button>)}
           </div>
         </div>
         <div className="chat-sidebar-scroll pane-scroll">
+          {loadingRows && <>
+            <span className="sr-only" role="status">Загрузка списка чатов…</span>
+            <div className="chat-list-skeleton" aria-hidden="true">{Array.from({ length: 5 }, (_, index) =>
+              <div key={index}><span /><div><span /><span /></div></div>)}</div>
+          </>}
           <ul className="chat-rows" aria-label="Беседы и каналы">
             {rows.map(row => {
               const pinned = filter === 'all' && pins.includes(row.key);
@@ -777,7 +843,7 @@ export function Chats({ people, userId, directRecipient, request, fail, clearErr
                   }} />;
             })}
           </ul>
-          {!offline && !feed.busy && !rows.length && <Feedback tone="empty">Чатов пока нет.</Feedback>}
+          {!offline && !loadingRows && !rows.length && <Feedback tone="empty">Чатов пока нет.</Feedback>}
           {feed.hasOlder && filter !== 'channel' && <div className="chat-older-conversations"><button className="secondary" type="button"
             disabled={feed.busy} onClick={() => void feed.older()}>Загрузить ранние чаты</button></div>}
         </div>
@@ -800,10 +866,10 @@ export function Chats({ people, userId, directRecipient, request, fail, clearErr
             {!searchOpen && target?.kind === 'direct' && <span className="meta">{isGroup(target.conversation) ? 'Группа' : 'Личная беседа'}</span>}
           </div>
           {!searchOpen && activeMenu && <button className="secondary icon-button chat-thread-menu" type="button"
-            aria-label="Действия чата" aria-haspopup="menu" onClick={event => setMenu({item: activeMenu, trigger: event.currentTarget})}><Icon name="more" /></button>}
-          {searchOpen && <button className="secondary" type="button" onClick={() => {
-            searchNavigation.current++; setSearchOpen(false); setSearchPosition(undefined);
-          }}>
+            aria-label="Действия чата" aria-haspopup="menu" aria-expanded={Boolean(menu?.toggle)} onClick={event => {
+              if (menu?.toggle) closeMenu(); else setMenu({item: activeMenu, trigger: event.currentTarget, toggle: true});
+            }}><Icon name="more" /></button>}
+          {searchOpen && <button className="secondary" type="button" onClick={closeSearch}>
             {target ? 'Вернуться в чат' : 'Закрыть поиск'}
           </button>}
           {!searchOpen && searchPosition && <button className="secondary" type="button" onClick={() => setSearchOpen(true)}>К результатам</button>}

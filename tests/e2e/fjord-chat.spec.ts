@@ -48,15 +48,16 @@ test('EN-008 «Фьорд»: вкладки чатов, закрепление, 
     await expect.poll(async () => (await (await contexts[1].request.get(`/api/v1/messages/${personal}`)).json()).unread).toBe(false);
     expect((await (await contexts[1].request.get(`/api/v1/messages/${group}`)).json()).unread).toBe(true);
     const composer = page.getByRole('textbox', { name: 'Сообщение', exact: true });
-    const baseHeight = (await composer.boundingBox())!.height;
+    const composerFrame = page.locator('.chat-composer-main');
+    const baseHeight = (await composerFrame.boundingBox())!.height;
     expect(baseHeight).toBe(44);
     await composer.fill('Черновик');
     await composer.press('Shift+Enter');
     await composer.pressSequentially('Вторая строка');
     await expect(composer).toHaveValue('Черновик\nВторая строка');
-    expect((await composer.boundingBox())!.height).toBeGreaterThan(baseHeight);
+    expect((await composerFrame.boundingBox())!.height).toBeGreaterThan(baseHeight);
     await composer.fill('Длинный черновик\n'.repeat(35));
-    expect((await composer.boundingBox())!.height).toBeGreaterThan(baseHeight * 6);
+    expect((await composerFrame.boundingBox())!.height).toBeGreaterThan(baseHeight * 6);
     expect(await composer.evaluate(input => input.scrollHeight > input.clientHeight)).toBe(true);
     await tabs.getByRole('button', { name: 'Группы', exact: true }).click();
     await expect(personalRow).toHaveCount(0);
@@ -76,7 +77,14 @@ test('EN-008 «Фьорд»: вкладки чатов, закрепление, 
     await expect(composer).toHaveValue('Длинный черновик\n'.repeat(35));
     await page.reload();
     await expect(active.locator(`[data-message-id="${personal}"]`)).toBeVisible();
-    await thread.getByRole('button', { name: 'Действия чата', exact: true }).click();
+    const actions = thread.getByRole('button', { name: 'Действия чата', exact: true });
+    const menu = page.getByRole('menu', { name: 'Действия чата' });
+    await actions.click();
+    await expect(menu).toBeVisible();
+    await actions.click();
+    await expect(menu).toHaveCount(0);
+    await expect(actions).toBeFocused();
+    await actions.click();
     await page.getByRole('menuitem', {name: 'Открепить', exact: true}).click();
     await expect(thread.getByRole('button', { name: 'Отправить сообщение', exact: true })).toBeDisabled();
     await composer.fill('Enter ' + token);
@@ -88,6 +96,10 @@ test('EN-008 «Фьорд»: вкладки чатов, закрепление, 
     await expect(page.getByText('Сообщение отправлено.', {exact: true})).toHaveCount(0);
     await page.setViewportSize({ width: 390, height: 844 });
     await expect(dialogs).toBeHidden();
+    for (const name of ['Добавить файлы', 'Отправить сообщение']) {
+      const target = thread.getByRole('button', { name, exact: true });
+      expect(await target.boundingBox()).toMatchObject({ width: 44, height: 44 });
+    }
     await composer.fill('Первая');
     await composer.press('Enter');
     await expect(composer).toHaveValue('Первая\n');

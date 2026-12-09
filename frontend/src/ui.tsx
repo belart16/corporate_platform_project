@@ -39,8 +39,9 @@ export function SearchField({ label, submit, ...input }: Omit<ComponentProps<'in
   </div>;
 }
 
-export function CloseButton({ label, onClick }: { label: string; onClick: () => void }) {
-  return <button className="secondary icon-button" type="button" aria-label={label} title={label} onClick={onClick}><Icon name="close" /></button>;
+export function CloseButton({ label, onClick, disabled }: { label: string; onClick: () => void; disabled?: boolean }) {
+  return <button className="secondary icon-button quiet-action" type="button" aria-label={label} title={label}
+    disabled={disabled} onClick={onClick}><Icon name="close" /></button>;
 }
 
 export function BrandMark() {
@@ -63,8 +64,8 @@ export function Feedback({ children, tone = 'info' }: { children: ReactNode; ton
   return <p className={`feedback feedback--${tone}`} role={tone === 'error' ? 'alert' : 'status'}>{children}</p>;
 }
 
-export function Dialog({ id, title, children, close, drawer = false, className = '' }: {
-  id?: string; title: string; children: ReactNode; close: () => void; drawer?: boolean; className?: string;
+export function Dialog({ id, title, children, close, closeDisabled, drawer = false, className = '' }: {
+  id?: string; title: string; children: ReactNode; close: () => void; closeDisabled?: boolean; drawer?: boolean; className?: string;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   useLayoutEffect(() => {
@@ -75,15 +76,15 @@ export function Dialog({ id, title, children, close, drawer = false, className =
 
   return <dialog id={id} ref={ref} className={`dialog${drawer ? ' drawer' : ''}${className ? ' ' + className : ''}`} aria-label={title} onCancel={event => {
     event.preventDefault();
-    close();
+    if (!closeDisabled) close();
   }} onClick={drawer ? event => {
-    if (event.target !== event.currentTarget) return;
+    if (closeDisabled || event.target !== event.currentTarget) return;
     const bounds = event.currentTarget.getBoundingClientRect();
     if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top ||
       event.clientY > bounds.bottom) close();
   } : undefined}>
     <header className="dialog-header"><h2>{title}</h2>
-      <CloseButton label="Закрыть" onClick={close} />
+      <CloseButton label="Закрыть" onClick={close} disabled={closeDisabled} />
     </header>
     {children}
   </dialog>;

@@ -226,9 +226,22 @@ test('US-006 управление закрытым каналом, темы и �
     await expect(found).toBeVisible();
     await expect.poll(async () => (await (await b.api.get(detail)).json()).unread).toBe(false);
 
-    await directorPage.getByRole('button', { name: 'Чаты', exact: true }).click();
-    await channelButton(directorPage).click();
-    await expect(directorPage.getByText('Для переписки требуется членство.', {exact: true})).toBeVisible();
+    const subscriptions = await (await director.api.get('/api/v1/channels')).json() as { name: string; kind?: string }[];
+    const subscribedChannel = subscriptions.find(item => item.kind !== 'group');
+    expect(subscribedChannel).toBeDefined();
+    const { promise: catalogGate, resolve: releaseCatalog } = Promise.withResolvers<void>();
+    await directorPage.route('**/api/v1/channels', async route => {
+      await catalogGate;
+      await route.continue();
+    }, { times: 1 });
+    const membership = directorPage.getByText('Для переписки требуется членство.', {exact: true});
+    try {
+      await directorPage.getByRole('button', { name: 'Чаты', exact: true }).click();
+      await channelButton(directorPage).click();
+      await expect(membership).toBeVisible();
+    } finally { releaseCatalog(); }
+    await expect(directorPage.getByRole('button', { name: subscribedChannel!.name, exact: true })).toHaveAttribute('aria-expanded', 'false');
+    await expect(membership).toBeVisible();
     await directorPage.getByRole('region', {name: 'Канал ' + name}).getByRole('button', {name, exact: true}).click();
     const exclude = directorPage.getByRole('button', { name: 'Исключить Исполнитель' });
     await expect(exclude).toBeVisible();

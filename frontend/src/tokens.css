@@ -12,14 +12,16 @@
   --blue-650: #365d96;
   --blue-300: #a7c7f5;
   --blue-100: #e6eefb;
-  --blue-50: #e4ecfa;
-  --canvas: var(--slate-50);
+  --canvas: #e6edf5;
+  --canvas-shade: #d3deec;
   --surface: #fff;
-  --sidebar: var(--slate-50);
+  --sidebar: #f3f6fa;
+  --chrome: #f8fafd;
   --quiet: var(--slate-100);
   --text: var(--slate-900);
   --muted: var(--slate-700);
   --line: var(--slate-200);
+  --panel-line: #ccd7e5;
   --control: var(--slate-500);
   --primary: var(--blue-900);
   --primary-hover: var(--blue-800);
@@ -31,7 +33,7 @@
   --error-bg: #f9e7e5;
   --error-ink: #872e2b;
   --overlay: #19263a65;
-  --shadow-panel: 0 1px 2px #19263a0a, 0 5px 18px #19263a08;
+  --shadow-panel: 0 1px 2px #19263a0a, 0 8px 24px #19263a08;
   --shadow-dialog: 0 14px 48px #19263a3a;
   --space-1: .25rem;
   --space-2: .5rem;
@@ -43,6 +45,8 @@
   --radius-panel: 1.375rem;
   --radius-control: .75rem;
   --control-height: 2.75rem;
+  --toolbar-height: 2.25rem;
+  --pane-inset: var(--space-4);
   --workspace-split: minmax(16rem, 3fr) minmax(0, 7fr);
   --topbar-height: 3.375rem;
   --nav-width: 13.75rem;

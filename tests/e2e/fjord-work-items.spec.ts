@@ -35,12 +35,15 @@ test('EN-008 «Фьорд»: рабочее письмо, мобильный в�
     const selected = mailList.getByRole('button', { name: new RegExp(source.subject) });
     await expect(selected).toHaveAttribute('aria-current', 'true');
     await expect(page.getByRole('button', { name: 'Закрыть письмо', exact: true })).toBeVisible();
+    const letterHeading = page.getByRole('article', { name: 'Письмо', exact: true }).getByRole('heading', { name: source.subject });
     const reader = page.getByRole('region', { name: 'Содержимое письма' });
-    await expect(reader.getByRole('heading', { name: source.subject })).toBeVisible();
+    await expect(letterHeading).toBeVisible();
+    const headingTop = (await letterHeading.boundingBox())!.y;
     await expect(reader.getByText('Дата', { exact: true })).toBeVisible();
     await reader.focus();
     await page.keyboard.press('End');
     await expect.poll(() => reader.evaluate(node => node.scrollTop)).toBeGreaterThan(0);
+    expect((await letterHeading.boundingBox())!.y).toBe(headingTop);
     expect(await page.evaluate(() => document.scrollingElement?.scrollTop)).toBe(0);
     const reply = page.getByRole('button', { name: 'Ответить', exact: true });
     const replyForm = page.getByRole('form', { name: 'Ответ на тестовое письмо' });

@@ -299,7 +299,7 @@ function Workspace({ user, endSession }: { user: Profile; endSession: (message?:
       }} />}
     {activeSection === 'Настройки' && <section aria-labelledby="settings-title">
       <h2 id="settings-title">Настройки</h2>
-      {profile.can_manage_staff && <div className="staff-actions settings-tabs" role="group" aria-label="Разделы настроек">
+      {profile.can_manage_staff && <div className="workspace-filters settings-tabs" role="group" aria-label="Разделы настроек">
         {(Object.keys(settingsTabs) as SettingsTab[]).map(tab => <button key={tab} type="button"
           className="secondary" aria-pressed={tab === activeSettingsTab} onClick={() => {
             setSettingsTab(tab);

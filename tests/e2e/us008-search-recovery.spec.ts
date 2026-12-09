@@ -138,6 +138,8 @@ test('US-008 поиск, непрочитанное и восстановлен�
     });
     const stableMessage = await send('Проверка чтения старой истории ' + token);
     await expect(pane.locator(`[data-message-id="${stableMessage}"]`)).toHaveCount(1);
+    const jump = page.getByRole('button', { name: 'К новым сообщениям', exact: true });
+    await expect(jump).toBeVisible();
     const offsetAfter = await pane.locator(`[data-message-id="${reading.id}"]`).evaluate(element =>
       element.getBoundingClientRect().top - element.closest('.chat-history')!.getBoundingClientRect().top);
     expect(Math.abs(offsetAfter - reading.offset)).toBeLessThanOrEqual(2);
@@ -153,6 +155,9 @@ test('US-008 поиск, непрочитанное и восстановлен�
     const offsetAfterPaging = await pane.locator(`[data-message-id="${topReading.id}"]`).evaluate(element =>
       element.getBoundingClientRect().top - element.closest('.chat-history')!.getBoundingClientRect().top);
     expect(Math.abs(offsetAfterPaging - topReading.offset)).toBeLessThanOrEqual(2);
+    await jump.click();
+    await expect(pane.locator(`[data-message-id="${stableMessage}"]`)).toBeInViewport();
+    await expect(jump).toHaveCount(0);
     const inputTop = await page.getByLabel('Сообщение', { exact: true }).evaluate(input => input.getBoundingClientRect().bottom);
     expect(inputTop).toBeLessThanOrEqual(await page.evaluate(() => innerHeight));
 

@@ -244,6 +244,10 @@ function MailReader({ article, people, back, openTask, request, fail }: {
 
   return <article className="fjord-mail-reader" aria-label="Письмо">
     <header className="fjord-work-actions fjord-mail-actions">
+      <div className="fjord-mail-summary">
+        <h3 ref={heading} tabIndex={-1}>{article.subject}</h3>
+        <span className="meta">{article.mailbox}</span>
+      </div>
       {article.canReply && <button ref={replyAction} type="button" disabled={sending} aria-expanded={mode === 'reply'}
         onClick={() => setMode(mode === 'reply' ? undefined : 'reply')}>Ответить</button>}
       {article.canAssign && <button ref={assignAction} type="button" className="secondary" disabled={sending} aria-expanded={mode === 'assign'}
@@ -251,8 +255,6 @@ function MailReader({ article, people, back, openTask, request, fail }: {
       <CloseButton label="Закрыть письмо" onClick={back} />
     </header>
     <div className="pane-scroll fjord-letter" tabIndex={0} role="region" aria-label="Содержимое письма">
-      <Badge tone="info">{article.mailbox}</Badge>
-      <h3 ref={heading} tabIndex={-1}>{article.subject}</h3>
       {(article.sender || article.created_at) && <dl className="fjord-facts">
         {article.sender && <><dt>От</dt><dd>{article.sender}</dd></>}
         {article.created_at && <><dt>Дата</dt><dd><DateTime value={article.created_at} /></dd></>}
@@ -382,7 +384,7 @@ export function Tasks({ id, user, people = [], openTask, notices, fail, request,
   return <section className={`fjord-tasks${id ? ' fjord-tasks--detail' : ''}`}>
     <h2 className="sr-only">Поручения</h2>
     <section ref={list} className="fjord-task-main" aria-label="Список поручений">
-      <div className="fjord-tabs" role="group" aria-label="Категории поручений">
+      <div className="workspace-filters" role="group" aria-label="Категории поручений">
         {scopes.map(item => <button type="button" className="secondary" key={item.id}
           aria-pressed={activeScope === item.id} onClick={() => { setScope(item.id); setPage(1); }}>{item.label}</button>)}
         {canCreate && <button className="fjord-task-create" type="button" onClick={() => setCreating(true)}>
