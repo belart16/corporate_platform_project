@@ -33,7 +33,7 @@ type ChannelMetadata = { kind: 'channel' | 'group'; avatar: string | null; histo
 type ManagedChannel = Omit<ChannelMetadata, 'canManage'> & {
   id: number; department_id: string | null; created_by: string; upstreamName: string;
 };
-type Credential = Awaited<ReturnType<typeof individual>>;
+type Credential = Awaited<ReturnType<typeof channelSteward>>;
 
 export function topicName(value: unknown) {
   const name = text(value, 60).trim();
@@ -88,12 +88,20 @@ async function setSubscriptions(channels: string[], externalId: number, subscrib
   return subscribed ? result.subscribed?.[externalId] ?? [] : channels;
 }
 
-async function recordMembership(client: PoolClient, id: number, members: string[], actor: string, subscribed: boolean) {
+async function recordMembership(client: PoolClient, id: number, members: string[], actor: string, subscribed: boolean, creation?: string) {
+  if (creation) {
+    const { rows } = await client.query<{ id: string; at: Date }>(`INSERT INTO department_channel_membership_change
+      (channel_id, user_id, changed_by, subscribed, creation_notice)
+      SELECT $1, member_id, $3, $4, CASE WHEN member_id = $3 THEN $5 END FROM unnest($2::uuid[]) AS selected(member_id)
+      RETURNING id::text, changed_at AS at`, [id, members, actor, subscribed, creation]);
+    return rows[0]?.at;
+  }
   await client.query(`INSERT INTO department_channel_membership_change (channel_id, user_id, changed_by, subscribed)
     SELECT $1, member_id, $3, $4 FROM unnest($2::uuid[]) AS selected(member_id)`, [id, members, actor, subscribed]);
 }
 
-async function createPrivateTopic(client: PoolClient, parent: ManagedChannel, name: string, actor: string, credential: Credential) {
+async function createPrivateTopic(client: PoolClient, parent: ManagedChannel, name: string, actor: string, credential: Credential,
+  first = false) {
   const { rows: [existing] } = await client.query<{ id: number; name: string }>(
     'SELECT id::integer, name FROM department_channel WHERE parent_id = $1 AND lower(name) = lower($2)', [parent.id, name]);
   if (existing) return existing;
@@ -108,7 +116,8 @@ async function createPrivateTopic(client: PoolClient, parent: ManagedChannel, na
   await client.query(`INSERT INTO department_channel (id, name, created_by, kind, history_for_new_members, parent_id, zulip_name)
     VALUES ($1, $2, $3, 'group', $4, $5, $6)`, [id, name, actor, parent.historyForNewMembers, parent.id, upstreamName]);
   const { rows } = await client.query<{ user_id: string }>('SELECT user_id FROM zulip_identity WHERE external_id = ANY($1::bigint[])', [subscribers]);
-  await recordMembership(client, id, rows.map(row => row.user_id), actor, true);
+  await recordMembership(client, id, rows.map(row => row.user_id), actor, true,
+    `создал(а) ${first ? `канал «${parent.name}»` : `чат «${name}»`}`);
   return { id, name };
 }
 
@@ -146,10 +155,10 @@ export async function invitationNotices(roomIds: number[], userId: string, onlyM
   if (!roomIds.length) return [];
   const { rows } = await db.query<{ id: string; channelId: number; at: Date; text: string }>(`SELECT event.id::text,
       event.channel_id::integer AS "channelId", event.changed_at AS at,
-      actor.display_name || ' добавил(а) ' || member.display_name AS text
+      actor.display_name || ' ' || COALESCE(event.creation_notice, 'добавил(а) ' || member.display_name) AS text
     FROM department_channel_membership_change event JOIN department_channel room ON room.id = event.channel_id
     JOIN app_user actor ON actor.id = event.changed_by JOIN app_user member ON member.id = event.user_id
-    WHERE event.channel_id = ANY($1::bigint[]) AND event.subscribed AND event.user_id <> event.changed_by
+    WHERE event.channel_id = ANY($1::bigint[]) AND event.subscribed AND (event.user_id <> event.changed_by OR event.creation_notice IS NOT NULL)
       AND (NOT $3 OR event.user_id = $2)
       AND (room.history_for_new_members OR event.changed_at >= COALESCE((SELECT max(joined.changed_at)
         FROM department_channel_membership_change joined WHERE joined.channel_id = room.id AND joined.user_id = $2 AND joined.subscribed),
@@ -251,16 +260,17 @@ export class ChannelManagementController {
       const { id } = await zulip<{ id: number }>('channels/create', credential, { method: 'POST', body });
       await client.query(`INSERT INTO department_channel (id, name, department_id, created_by, kind, avatar, history_for_new_members)
         VALUES ($1, $2, $3, $4, $5, $6, $7)`, [id, name, departmentId, actor.id, kind, avatar ?? null, historyForNewMembers]);
-      await recordMembership(client, id, [actor.id, ...memberIds], actor.id, true);
+      const createdAt = await recordMembership(client, id, [actor.id, ...memberIds], actor.id, true,
+        `создал(а) ${kind === 'group' ? 'группу' : 'канал'} «${name}»`);
       if (independentTopics && firstTopic) {
         await client.query('UPDATE department_channel SET independent_topics = true WHERE id = $1', [id]);
         const parent = await managedChannel(id, actor.id, client);
         if (!parent) throw new NotFoundException();
-        const topic = await createPrivateTopic(client, parent, firstTopic, actor.id, credential);
-        return { id, topicId: topic.id };
+        const topic = await createPrivateTopic(client, parent, firstTopic, actor.id, credential, true);
+        return { id, topicId: topic.id, createdAt, creator: actor.display_name };
       }
       if (firstTopic) await client.query('INSERT INTO channel_topic_draft (channel_id, name) VALUES ($1, $2)', [id, firstTopic]);
-      return { id };
+      return createdAt ? { id, createdAt, creator: actor.display_name } : { id };
     });
   }
 

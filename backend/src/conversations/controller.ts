@@ -9,7 +9,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { currentUser, requireTechnician } from '../auth/session.js';
 import { db, transaction } from '../db.js';
 import { chatAttachmentLimit, downloadChatFile, fields, numberId, text, uuid } from '../http.js';
-import { addReadFlag, chatUnread, directRecipients, fileFor, getMessageActivity, history, individual, messageView, readChatMessages,
+import { addReadFlag, chatUnread, clearDirectChat, directRecipients, fileFor, getMessageActivity, history, individual, messageView, readChatMessages,
   recentChats, requireSubscription, setMessageActivity, subscriptions, visibleMessage, zulip } from '../integrations/zulip/client.js';
 import { sendMessage } from './send.js';
 import { chatAttachmentCount, ChatUploadGuard, uploadPayload, type ChatAttachment } from './attachment.js';
@@ -70,6 +70,12 @@ export class ConversationsController {
     if (!await canStartDirectContact(user.id, target)) throw new NotFoundException();
     const latest = result.at(-1);
     return latest ? messageView(latest, credential.externalId) : null;
+  }
+
+  @Post('chat/direct/:id/clear')
+  async clearDirect(@Req() request: IncomingMessage, @Param('id') rawId: string) {
+    const credential = await individual((await currentUser(request)).id);
+    return clearDirectChat(numberId(rawId), credential, () => currentUser(request));
   }
 
   @Post('chat/read-scope')
@@ -164,13 +170,13 @@ export class ConversationsController {
 
   @Get('channels/:id/messages')
   async channelHistory(@Req() request: IncomingMessage, @Param('id') rawId: string, @Query('topic') name?: string,
-    @Query('before') before?: string, @Query('around') around?: string, @Query('after') after?: string) {
+    @Query('before') before?: string, @Query('around') around?: string, @Query('after') after?: string, @Query('q') search?: string) {
     const credential = await individual((await currentUser(request)).id);
     const topic = name === undefined || name === '' ? name : text(name, 60).trim();
     const channel = await resolveChannelTopic(numberId(rawId), topic, credential);
     await requireSubscription(credential, channel.id);
     const position = historyPosition(before, around, after);
-    const messages = await history(credential, { channel, ...position });
+    const messages = await history(credential, { channel, ...position, search: search ? text(search, 100) : undefined });
     if (position.around !== undefined && !messages.some(message => message.id === position.around)) throw new NotFoundException();
     await currentUser(request);
     return messages.map(message => messageView(message, credential.externalId));

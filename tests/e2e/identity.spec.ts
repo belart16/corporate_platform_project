@@ -54,7 +54,7 @@ test('US-001 один вход открывает профиль, чаты, по
   await expect(ownProfile.locator('time')).toHaveAttribute('datetime', profile.session_expires_at);
 
   const routes = [
-    ['Чаты', 'Чаты', '/messages'],
+    ['Чаты', 'Чаты', '/chat/recent'],
     ['Почта', 'Входящая почта', '/mail/articles'],
     ['Поручения', 'Поручения', '/tasks']
   ];

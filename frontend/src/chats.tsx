@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ChangeEvent } from 'react';
 import { CreateRoom, CreateTopic, RoomDetails, type RoomDraft, type RoomManagement, type RoomPerson } from './channel-management';
 import { dayLabel, merge, messageDate, messageUrl, timeLabel, useMessagePage, type Message, type MessageActivity, type Request } from './chat-history';
-import { ChannelEntry, DirectEntry, RoomAvatar, chatKey, conversationTitle, isGroup, pinKey, roomActivity, topicKey,
+import { ChannelEntry, DirectEntry, RoomAvatar, chatKey, conversationTitle, isGroup, pinKey, roomActivity, topicKey, topicPinKey,
   type Channel, type ChatTarget, type Contact, type DirectChat, type RoomNotice, type TopicUnread } from './chat-list';
 import { Avatar, Badge, CloseButton, Dialog, Feedback, Icon, SearchField } from './ui';
 import './fjord-chat.css';
@@ -384,7 +384,9 @@ function accessDenied(error: unknown) {
   return typeof error === 'object' && error && 'status' in error && (error.status === 403 || error.status === 404);
 }
 
-type Menu = { item: Channel | DirectChat; trigger: HTMLElement; point?: {x: number; y: number}; toggle?: boolean };
+type TopicMenu = { parent: Channel; topic: string; child?: Channel };
+type Menu = { item: Channel | DirectChat | TopicMenu; trigger: HTMLElement; point?: {x: number; y: number}; toggle?: boolean };
+type ClearedChat = { conversation: string; through: number };
 
 type ChatAction = {label: string; run: () => void; danger?: boolean; checked?: boolean; symbol?: string };
 
@@ -432,7 +434,11 @@ function ChatMenu({menu, actions, palette, close, label = 'Действия ча
 
 const reactionPalette = [
   { code: '1f44d', name: 'Палец вверх', symbol: '👍' }, { code: '2764', name: 'Сердце', symbol: '❤️' },
-  { code: '1f389', name: 'Праздник', symbol: '🎉' }, { code: '1f440', name: 'Смотрю', symbol: '👀' }
+  { code: '1f44c', name: 'Окей', symbol: '👌' }, { code: '1f525', name: 'Огонь', symbol: '🔥' },
+  { code: '2705', name: 'Готово', symbol: '✅' }, { code: '1f60a', name: 'Улыбка', symbol: '😊' },
+  { code: '1f609', name: 'Подмигивание', symbol: '😉' }, { code: '1f62d', name: 'Плач', symbol: '😭' },
+  { code: '1f605', name: 'Неловкий смех', symbol: '😅' }, { code: '1f979', name: 'Сдерживаю слёзы', symbol: '🥹' },
+  { code: '1f607', name: 'Ангел', symbol: '😇' }
 ];
 type ActivityActions = { request: Request; fail: (error: unknown) => void; update: (items: MessageActivity[], stars?: boolean) => void };
 
@@ -466,7 +472,8 @@ function MessageBubble({ message, date, activity, children }: { message: Message
     } finally { working.current = false; setBusy(false); }
   }
   const reactions = message.reactions ?? [];
-  return <div ref={trigger} className="message-bubble" tabIndex={activity ? 0 : undefined} aria-haspopup={activity ? 'menu' : undefined}
+  return <div ref={trigger} className="message-bubble" data-reactions={reactions.length > 0 || undefined}
+    tabIndex={activity ? 0 : undefined} aria-haspopup={activity ? 'menu' : undefined}
     aria-expanded={activity ? Boolean(menu) : undefined}
     onContextMenu={event => {
       if (!activity || (event.target as HTMLElement).closest('a')) return;
@@ -500,7 +507,6 @@ function MessageBubble({ message, date, activity, children }: { message: Message
       onClick={event => {
         if (menu) close(); else openMenu(event.currentTarget);
       }}><Icon name="smile" /></button>
-    {busy && <span className="meta" role="status">Сохраняем…</span>}
     {retry && <div className="message-activity-error"><span role="alert">Не удалось сохранить действие.</span>
       <button className="secondary" type="button" onClick={() => {
         trigger.current?.focus({ preventScroll: true });
@@ -538,12 +544,14 @@ export function Chats({ people, userId, directRecipient, request, fail, clearErr
   const roomDrafts = useRef(new Map<number, RoomDraft>());
   const [roomDetails, setRoomDetails] = useState<{ id: number; trigger: HTMLElement }>();
   const [menu, setMenu] = useState<Menu>();
-  const [leaving, setLeaving] = useState<Channel>();
+  const [leaving, setLeaving] = useState<Channel | DirectChat>();
   const [leavingBusy, setLeavingBusy] = useState(false);
   const [channelsChecked, setChannelsChecked] = useState(false);
   const [unread, setUnread] = useState<Unread>();
   const [target, setTarget] = useState<ChatTarget>();
   const [filter, setFilter] = useState<Filter>('all');
+  const [listQuery, setListQuery] = useState('');
+  const [loadOldChats, setLoadOldChats] = useState(false);
   const [expanded, setExpanded] = useState<Set<number>>(() => new Set());
   const [detail, setDetail] = useState(false);
   const [focus, setFocus] = useState<number>();
@@ -551,9 +559,10 @@ export function Chats({ people, userId, directRecipient, request, fail, clearErr
   const [searchPosition, setSearchPosition] = useState<SearchPosition>();
   const [search, setSearch] = useState('');
   const [starredView, setStarredView] = useState(false);
-  const [favoriteSearchOpen, setFavoriteSearchOpen] = useState(false);
-  const favoriteSearchButton = useRef<HTMLButtonElement>(null);
-  const favoriteSearchField = useRef<HTMLInputElement>(null);
+  const [headerSearchOpen, setHeaderSearchOpen] = useState(false);
+  const [searchScope, setSearchScope] = useState<{ path: string; params: Record<string, string | number | undefined> }>();
+  const headerSearchButton = useRef<HTMLButtonElement>(null);
+  const headerSearchField = useRef<HTMLInputElement>(null);
   const [starredRefresh, setStarredRefresh] = useState(0);
   const [activities, setActivities] = useState(new Map<number, MessageActivity>());
   const loadedActivityIds = useRef<number[]>([]);
@@ -573,6 +582,8 @@ export function Chats({ people, userId, directRecipient, request, fail, clearErr
   const [unreadRefresh, setUnreadRefresh] = useState(0);
   const refreshUnreadSnapshot = useRef<() => void>(undefined);
   const [access, setAccess] = useState(0);
+  const [clearances, setClearances] = useState<Record<string, number>>({});
+  const clearedEventKey = 'platform:cleared-chat:' + userId;
   const [connection, setConnection] = useState<'connecting' | 'ready' | 'reconnecting'>('connecting');
   const [sending, setSending] = useState(false);
   const drafts = useRef(new Map<string, Draft>());
@@ -612,14 +623,17 @@ export function Chats({ people, userId, directRecipient, request, fail, clearErr
   }, [noticeRoom, connection, roomsRevision, access, request, fail]);
   const topic = target?.kind === 'channel' ? target.topic : undefined;
   const readKey = target && (target.kind === 'direct' || topic !== undefined) ? chatKey(target) : undefined;
-  const feed = useMessagePage('/messages', request, fail, refresh, access, offline);
+  const feed = useMessagePage(loadOldChats ? '/messages' : undefined, request, fail, refresh, access, offline);
   const direct = useMessagePage(target?.kind === 'direct' ? messageUrl('/messages', { conversation: target.anchor, around: focus }) : undefined,
     request, fail, refresh, 0, offline);
   const channelPage = useMessagePage(channel && channel.member !== false && topic !== undefined ? messageUrl('/channels/' + channel.id + '/messages', { topic, around: focus }) : undefined,
     request, fail, refresh, access, offline);
-  const resultPage = useMessagePage(searchOpen || searchPosition ? messageUrl('/messages', {
-    q: search || undefined, starred: starredView ? 'true' : undefined
-  }) : undefined, request, fail, searchRefresh + (starredView ? starredRefresh : 0), access, offline);
+  const currentSearchScope = target?.kind === 'direct' ? { path: '/messages', params: { conversation: target.anchor } }
+    : channel && channel.member !== false && topic !== undefined ? { path: `/channels/${channel.id}/messages`, params: { topic } } : undefined;
+  const searchScopeAllowed = !searchScope || !searchScope.path.startsWith('/channels/') || (channel && channel.member !== false);
+  const resultsUrl = !(searchOpen || searchPosition) ? undefined : starredView ? messageUrl('/messages', { q: search || undefined, starred: 'true' })
+    : searchScope && searchScopeAllowed ? messageUrl(searchScope.path, { ...searchScope.params, q: search }) : undefined;
+  const resultPage = useMessagePage(resultsUrl, request, fail, searchRefresh + (starredView ? starredRefresh : 0), access, offline);
 
   useEffect(() => {
     if (!directRecipient) return;
@@ -786,6 +800,7 @@ export function Chats({ people, userId, directRecipient, request, fail, clearErr
     let timer: ReturnType<typeof setTimeout> | undefined;
     let pending = false;
     let dirty = false;
+    let retried = false;
     let next = 0;
     function schedule() {
       dirty = true;
@@ -800,9 +815,13 @@ export function Chats({ people, userId, directRecipient, request, fail, clearErr
       next = Date.now() + 2_500;
       try {
         const snapshot = await request<Unread>('/chat/unread');
-        if (active) setUnread(snapshot);
+        if (active) { setUnread(snapshot); retried = false; }
       } catch (error) {
-        if (active) fail(error);
+        if (active && !retried && error instanceof Error && 'status' in error && error.status === 503) {
+          retried = true;
+          dirty = true;
+          next = Math.max(next, Date.now() + 3_000);
+        } else if (active) fail(error);
       } finally {
         pending = false;
         if (dirty) schedule();
@@ -838,9 +857,12 @@ export function Chats({ people, userId, directRecipient, request, fail, clearErr
   }, [connection, readKey, request, fail]);
 
   const recent = merge(merge(catalog, feed.items), incoming);
+  const isAllowed = (message: Message) => message.channel_id === null
+    ? !message.conversation || message.id > (clearances[message.conversation.key] ?? 0)
+    : channels.some(item => item.id === message.channel_id);
   const conversations = new Map<string, DirectChat>();
   const latestChannel = new Map<number, Message>();
-  for (const message of [...recent].reverse()) {
+  for (const message of [...recent].reverse().filter(isAllowed)) {
     if (message.conversation && !conversations.has(message.conversation.key)) {
       conversations.set(message.conversation.key, { kind: 'direct', anchor: message.id, conversation: message.conversation, latest: message });
     }
@@ -848,14 +870,16 @@ export function Chats({ people, userId, directRecipient, request, fail, clearErr
     const parentId = channels.find(room => room.id === message.channel_id)?.parentId;
     if (parentId && !latestChannel.has(parentId)) latestChannel.set(parentId, message);
   }
-  if (target?.kind === 'direct' && !conversations.has(target.conversation.key)) conversations.set(target.conversation.key, target);
-  const isAllowed = (message: Message) => message.channel_id === null || channels.some(item => item.id === message.channel_id);
+  if (target?.kind === 'direct' && !conversations.has(target.conversation.key) && target.anchor > (clearances[target.conversation.key] ?? 0)) {
+    conversations.set(target.conversation.key, target);
+  }
   const withActivity = (message: Message) => activities.has(message.id) ? { ...message, ...activities.get(message.id) } : message;
   const found = resultPage.items.filter(isAllowed).map(withActivity).filter(message => !starredView || message.starred).reverse();
   const history = target?.kind === 'direct' ? direct : channelPage;
   const messages = (target?.kind === 'direct' ? merge(focus && !history.latest ? [] : incoming.filter(message => message.conversation?.key === target.conversation.key), direct.items)
     : channel && channel.member !== false && topic !== undefined ? merge(focus && !history.latest ? [] : incoming.filter(message =>
-      message.channel_id === channel.id && (channel.kind === 'group' || topicKey(message.topic) === topicKey(topic))), channelPage.items) : []).map(withActivity);
+      message.channel_id === channel.id && (channel.kind === 'group' || topicKey(message.topic) === topicKey(topic))), channelPage.items) : [])
+    .filter(isAllowed).map(withActivity);
   useLayoutEffect(() => {
     loadedActivityIds.current = [...new Set([...messages, ...resultPage.items].map(message => message.id))];
   }, [messages, resultPage.items]);
@@ -879,6 +903,10 @@ export function Chats({ people, userId, directRecipient, request, fail, clearErr
     searchNavigation.current++;
     setSearchPosition(undefined);
     setSearchOpen(false);
+    setHeaderSearchOpen(false);
+    setStarredView(false);
+    setSearch('');
+    setSearchScope(undefined);
     setFocus(undefined);
     const draft = drafts.current.get(chatKey(next));
     select(next.kind === 'direct' && draft?.pending && draft.anchor !== undefined ? { ...next, anchor: draft.anchor } : next);
@@ -888,6 +916,10 @@ export function Chats({ people, userId, directRecipient, request, fail, clearErr
   function showList() {
     searchNavigation.current++;
     setSearchOpen(false);
+    setHeaderSearchOpen(false);
+    setStarredView(false);
+    setSearch('');
+    setSearchScope(undefined);
     setSearchPosition(undefined);
     setDetail(false);
     requestAnimationFrame(() => {
@@ -916,6 +948,7 @@ export function Chats({ people, userId, directRecipient, request, fail, clearErr
       setSearchPosition({ id: current.id, top });
       setFocus(current.id);
       setSearchOpen(false);
+      setHeaderSearchOpen(false);
       setDetail(true);
     } catch (error) { if (operation === searchNavigation.current) fail(error); }
   }
@@ -928,24 +961,30 @@ export function Chats({ people, userId, directRecipient, request, fail, clearErr
     }
   }
 
+  const query = topicKey(listQuery.trim().replaceAll('ё', 'е').replaceAll('Ё', 'Е'));
+  const matchesTitle = (name: string) => !query || topicKey(name).replaceAll('ё', 'е').includes(query);
   const rows = [
     ...(filter === 'channel' ? [] : [...conversations.values()]
-      .filter(item => filter === 'all' || (filter === 'group') === isGroup(item.conversation))
+      .filter(item => (filter === 'all' || (filter === 'group') === isGroup(item.conversation)) && matchesTitle(conversationTitle(item.conversation)))
       .map(item => ({ kind: 'direct' as const, item, key: pinKey(item), latest: item.latest }))),
     ...rooms.filter(item => !item.parentId).filter(item => filter === 'all' || (filter === 'group' && item.kind === 'group') ||
-      (filter === 'channel' && item.kind !== 'group')).map(item =>
+      (filter === 'channel' && item.kind !== 'group')).filter(item => matchesTitle(item.name) ||
+      channels.some(child => child.parentId === item.id && matchesTitle(child.name))).map(item =>
       ({kind: 'channel' as const, item, key: 'channel:' + item.id, latest: item.member === false && !item.partial ? undefined : latestChannel.get(item.id)}))
   ].sort((a, b) => (filter === 'all' ? Number(pins.includes(b.key)) - Number(pins.includes(a.key)) : 0) ||
     (b.kind === 'channel' ? roomActivity(b.item, b.latest) : b.latest?.timestamp ?? 0) -
     (a.kind === 'channel' ? roomActivity(a.item, a.latest) : a.latest?.timestamp ?? 0) || (b.latest?.id ?? 0) - (a.latest?.id ?? 0));
 
   const resultTitle = starredView ? 'Избранное' : 'Результаты поиска';
-  const title = searchOpen ? resultTitle : target?.kind === 'direct' ? conversationTitle(target.conversation)
+  const threadName = target?.kind === 'direct' ? conversationTitle(target.conversation)
     : channel ? parentChannel?.name ?? channel.name : target?.kind === 'contact' ? target.person.display_name : undefined;
+  const title = searchOpen && (starredView || !threadName) ? resultTitle : threadName;
   const composerTarget = !searchOpen && target && (target.kind !== 'channel' || channel && channel.member !== false && topic !== undefined) ? target : undefined;
   const composerKey = composerTarget && chatKey(composerTarget);
   const openThread = searchOpen || Boolean(composerTarget || channel);
-  const activeMenu = channel ?? (target?.kind === 'direct' ? target : undefined);
+  const activeMenu = channel ? parentChannel ? { parent: parentChannel, topic: channel.name, child: channel }
+    : channel.kind !== 'group' && topic !== undefined ? { parent: channel, topic } : channel
+    : target?.kind === 'direct' ? conversations.get(target.conversation.key) ?? target : undefined;
   const loadingRows = !rows.length && !offline && (feed.busy || connection === 'connecting');
 
   function closeRoomDetails() {
@@ -964,29 +1003,38 @@ export function Chats({ people, userId, directRecipient, request, fail, clearErr
     setSearchOpen(false);
     setSearchPosition(undefined);
     setStarredView(false);
-    setFavoriteSearchOpen(false);
-    requestAnimationFrame(() => (target ? threadTitle.current : searchField.current)?.focus({ preventScroll: true }));
+    setHeaderSearchOpen(false);
+    setSearchScope(undefined);
+    setSearch('');
+    setFocus(undefined);
+    requestAnimationFrame(() => (target ? headerSearchButton.current ?? threadTitle.current : searchField.current)?.focus({ preventScroll: true }));
   }
 
   function showResults(query: string, starred: boolean, trigger?: HTMLElement) {
+    if (!starred && !(currentSearchScope || searchScope)) return;
     searchNavigation.current++;
     restore.current = false;
     setSearchPosition(undefined);
     setSearch(query);
     setStarredView(starred);
-    if (trigger || !starred) setFavoriteSearchOpen(false);
+    setSearchScope(starred ? undefined : searchScope ?? currentSearchScope);
+    if (trigger) setHeaderSearchOpen(false);
     setSearchOpen(true);
     setSearchRefresh(value => value + 1);
-    if (!starred || trigger) showDetail(trigger);
+    if (trigger) showDetail(trigger);
   }
 
-  useLayoutEffect(() => {
-    if (favoriteSearchOpen) favoriteSearchField.current?.focus({ preventScroll: true });
-  }, [favoriteSearchOpen]);
-
-  function closeFavoriteSearch() {
-    setFavoriteSearchOpen(false);
-    favoriteSearchButton.current?.focus({ preventScroll: true });
+  function toggleHeaderSearch() {
+    if (headerSearchOpen) {
+      if (searchOpen && !starredView) closeSearch();
+      else {
+        setHeaderSearchOpen(false);
+        headerSearchButton.current?.focus({ preventScroll: true });
+      }
+    } else {
+      setHeaderSearchOpen(true);
+      requestAnimationFrame(() => headerSearchField.current?.focus({ preventScroll: true }));
+    }
   }
 
   const closeMenu = useCallback(() => {
@@ -994,27 +1042,72 @@ export function Chats({ people, userId, directRecipient, request, fail, clearErr
   }, []);
   const changedRoom = () => setRoomsRevision(value => value + 1);
   const menuItem = menu?.item;
-  const menuScope = menuItem && 'anchor' in menuItem ? {anchor: menuItem.anchor} : menuItem ? {channelId: menuItem.id} : undefined;
-  const menuPin = menuItem && ('anchor' in menuItem ? pinKey(menuItem) : 'channel:' + menuItem.id);
   const actions: ChatAction[] = [];
-  if (menuItem && menuScope && menuPin && ('anchor' in menuItem || menuItem.member !== false)) {
-    actions.push({label: pins.includes(menuPin) ? 'Открепить' : 'Закрепить', run: () => togglePin(menuPin)});
-    if ('anchor' in menuItem || !menuItem.independentTopics) actions.push({label: 'Пометить прочитанным', run: () => {
-        void request('/chat/read-scope', 'POST', menuScope).then(() => setUnreadRefresh(value => value + 1)).catch(fail);
-      }});
+  function addPinAction(key: string) {
+    actions.push({label: pins.includes(key) ? 'Открепить' : 'Закрепить', run: () => togglePin(key)});
   }
-  if (menuItem && !('anchor' in menuItem)) {
+  function addReadAction(scope: object) {
+    actions.push({label: 'Пометить прочитанным', run: () => {
+      void request('/chat/read-scope', 'POST', scope).then(() => setUnreadRefresh(value => value + 1)).catch(fail);
+    }});
+  }
+  if (menuItem && 'parent' in menuItem) {
+    addPinAction(topicPinKey(menuItem.parent.id, menuItem.topic, menuItem.child?.id));
+    addReadAction({ channelId: menuItem.child?.id ?? menuItem.parent.id, topic: menuItem.child ? '' : menuItem.topic });
+  } else if (menuItem && 'anchor' in menuItem) {
+    addPinAction(pinKey(menuItem));
+    addReadAction({ anchor: menuItem.anchor });
+    if (!isGroup(menuItem.conversation)) actions.push({ label: 'Удалить чат', danger: true, run: () => setLeaving(menuItem) });
+  } else if (menuItem) {
+    if (menuItem.member !== false || menuItem.partial) addPinAction('channel:' + menuItem.id);
+    if (menuItem.member !== false && !menuItem.independentTopics) addReadAction({ channelId: menuItem.id });
     if (menuItem.canManage || menuItem.member !== false) actions.push({label: menuItem.canManage ? 'Управление' : 'Участники', run: () => {
       if (menu) setRoomDetails({ id: menuItem.id, trigger: menu.trigger });
     }});
-    if (menuItem.member !== false && !menuItem.parentId) actions.push({label: menuItem.kind === 'group' ? 'Покинуть группу' : 'Покинуть канал',
+    if (menuItem.member !== false) actions.push({label: menuItem.kind === 'group' ? 'Покинуть группу' : 'Покинуть канал',
       danger: true, run: () => setLeaving(menuItem)});
   }
+
+  const applyClearance = useCallback(({ conversation, through }: ClearedChat) => {
+    if (!/^\d+(,\d+)?$/.test(conversation) || !Number.isSafeInteger(through) || through <= 0) return;
+    setClearances(known => ({ ...known, [conversation]: Math.max(known[conversation] ?? 0, through) }));
+    setAccess(value => value + 1);
+    setUnreadRefresh(value => value + 1);
+    if (target?.kind === 'direct' && target.conversation.key === conversation && target.anchor <= through) {
+      restore.current = false;
+      savePreference(selectionKey, null);
+      drafts.current.delete(chatKey(target));
+      setTarget(undefined);
+      setDetail(false);
+      setSearchScope(undefined);
+      setSearchPosition(undefined);
+      setSearchOpen(false);
+      setHeaderSearchOpen(false);
+      setFocus(undefined);
+    }
+  }, [target, selectionKey]);
+
+  useEffect(() => {
+    function clearedElsewhere(event: StorageEvent) {
+      if (event.key !== clearedEventKey || !event.newValue) return;
+      const state = preference<ClearedChat>(clearedEventKey);
+      if (state && typeof state.conversation === 'string') applyClearance(state);
+    }
+    window.addEventListener('storage', clearedElsewhere);
+    return () => window.removeEventListener('storage', clearedElsewhere);
+  }, [clearedEventKey, applyClearance]);
 
   async function leaveRoom() {
     if (!leaving || leavingBusy) return;
     setLeavingBusy(true);
     try {
+      if ('anchor' in leaving) {
+        const cleared = await request<ClearedChat>(`/chat/direct/${leaving.anchor}/clear`, 'POST', {});
+        applyClearance(cleared);
+        savePreference(clearedEventKey, cleared);
+        setLeaving(undefined);
+        return;
+      }
       await request('/channels/' + leaving.id + '/leave', 'POST', {});
       setTarget(current => current?.kind === 'channel' && current.id === leaving.id ? undefined : current);
       setChannels(current => current.filter(room => room.id !== leaving.id));
@@ -1033,22 +1126,14 @@ export function Chats({ people, userId, directRecipient, request, fail, clearErr
       <aside className="chat-navigation" aria-label="Диалоги">
         <div className="chat-tools">
           <div className="chat-tools-row">
-            <form role="search" className="chat-search" onSubmit={event => {
-              event.preventDefault();
-              if (sending) return;
-              const query = String(new FormData(event.currentTarget).get('query') ?? '').trim();
-              if (query) showResults(query, false, searchField.current ?? undefined);
-            }}>
-              <SearchField ref={searchField} label="Поиск по сообщениям" name="query" maxLength={100} required
-                placeholder="Поиск в чатах" submit={{ disabled: sending }} />
-            </form>
+            <div role="search" className="chat-search">
+              <SearchField ref={searchField} label="Поиск чатов" name="query" maxLength={100}
+                value={listQuery} onChange={event => setListQuery(event.target.value)} />
+            </div>
             <button type="button" className="icon-button secondary" aria-label="Избранное" title="Избранное"
               aria-pressed={searchOpen && starredView} disabled={sending} onClick={event => {
                 if (searchOpen && starredView) closeSearch();
-                else {
-                  if (searchField.current) searchField.current.value = '';
-                  showResults('', true, event.currentTarget);
-                }
+                else showResults('', true, event.currentTarget);
               }}><Icon name="star" /></button>
             <button className="icon-button secondary" type="button" aria-label="Новый чат" title="Новый чат"
               disabled={sending} onClick={() => {changedRoom(); setCreating(true);}}><Icon name="plus" /></button>
@@ -1058,7 +1143,10 @@ export function Chats({ people, userId, directRecipient, request, fail, clearErr
               onClick={() => setFilter(id)}>{name}</button>)}
           </div>
         </div>
-        <div className="chat-sidebar-scroll pane-scroll">
+        <div className="chat-sidebar-scroll pane-scroll" onScroll={event => {
+          const pane = event.currentTarget;
+          if (!query && filter !== 'channel' && pane.scrollHeight - pane.clientHeight - pane.scrollTop <= 72) setLoadOldChats(true);
+        }}>
           {loadingRows && <>
             <span className="sr-only" role="status">Загрузка списка чатов…</span>
             <div className="chat-list-skeleton" aria-hidden="true">{Array.from({ length: 5 }, (_, index) =>
@@ -1067,13 +1155,19 @@ export function Chats({ people, userId, directRecipient, request, fail, clearErr
           <ul className="chat-rows" aria-label="Беседы и каналы">
             {rows.map(row => {
               const pinned = filter === 'all' && pins.includes(row.key);
+              const childForTopic = (name: string) => row.kind === 'channel' ? channels.find(room =>
+                room.parentId === row.item.id && topicKey(room.name) === topicKey(name)) : undefined;
               return row.kind === 'direct' ? <DirectEntry key={row.key} item={row.item} pinned={pinned} disabled={sending}
                 menu={(trigger, point) => setMenu({item: row.item, trigger, point})}
                 active={!searchOpen && target?.kind === 'direct' && target.conversation.key === row.item.conversation.key}
                 unread={unread?.direct[row.item.conversation.key] ?? 0} choose={button => show(row.item, button)} />
-                : <ChannelEntry key={row.key} channel={row.item} pinned={pinned} disabled={sending} expanded={expanded.has(row.item.id)}
+                : <ChannelEntry key={row.key} channel={row.item} pinned={pinned} disabled={sending}
+                  expanded={expanded.has(row.item.id) || !matchesTitle(row.item.name)}
                   menu={(trigger, point) => setMenu({item: row.item, trigger, point})}
-                  available={row.item.independentTopics ? channels.filter(child => child.parentId === row.item.id)
+                  topicPinned={name => pins.includes(topicPinKey(row.item.id, name, childForTopic(name)?.id))}
+                  topicMenu={(name, trigger, point) => setMenu({item: { parent: row.item, topic: name, child: childForTopic(name) }, trigger, point})}
+                  available={row.item.independentTopics ? channels.filter(child => child.parentId === row.item.id &&
+                    (matchesTitle(row.item.name) || matchesTitle(child.name)))
                     .map(child => ({ name: child.name, latest: latestChannel.get(child.id), arrival: child.arrival })) : undefined}
                   active={!searchOpen && target?.kind === 'channel' ? parentChannel?.id === row.item.id && channel
                     ? { kind: 'channel', id: row.item.id, topic: channel.name } : target.id === row.item.id ? target : undefined : undefined}
@@ -1096,7 +1190,7 @@ export function Chats({ people, userId, directRecipient, request, fail, clearErr
                     if (value === null) setNewTopic(current => current?.id === row.item.id ? undefined :
                       { id: row.item.id, trigger: button, name: topicDrafts.current.get(row.item.id) ?? '' });
                     else {
-                      const child = channels.find(room => room.parentId === row.item.id && topicKey(room.name) === topicKey(value));
+                      const child = childForTopic(value);
                       if (!row.item.independentTopics || child) show({kind: 'channel', id: child?.id ?? row.item.id, topic: child ? '' : value}, button);
                     }
                   }} topicForm={newTopic?.id === row.item.id ? <CreateTopic id={newTopic.id} name={newTopic.name} request={request}
@@ -1117,8 +1211,8 @@ export function Chats({ people, userId, directRecipient, request, fail, clearErr
                     }} /> : undefined} />;
             })}
           </ul>
-          {!offline && !loadingRows && !rows.length && <Feedback tone="empty">Чатов пока нет.</Feedback>}
-          {filter !== 'channel' && <OlderAtEnd page={feed} />}
+          {!offline && !loadingRows && !rows.length && <Feedback tone="empty">{query ? 'Чаты не найдены.' : 'Чатов пока нет.'}</Feedback>}
+          {!query && filter !== 'channel' && <OlderAtEnd page={feed} />}
         </div>
       </aside>
 
@@ -1127,39 +1221,44 @@ export function Chats({ people, userId, directRecipient, request, fail, clearErr
         {title && <header className="thread-head">
           <button className="icon-button secondary chat-back" type="button" aria-label="Назад к списку чатов"
             onClick={showList}><Icon name="back" /></button>
-          {!searchOpen && target && <RoomAvatar name={title} avatar={channel?.avatar} />}
+          {!(searchOpen && starredView) && target && <RoomAvatar name={title} avatar={channel?.avatar} />}
           <div className="thread-name">
             <h3 ref={threadTitle} tabIndex={-1}>{!searchOpen && channel && (!parentChannel?.partial || parentChannel.canManage) ?
               <button className="thread-room-title" type="button" aria-expanded={details?.id === (parentChannel?.id ?? channel.id)}
                 onClick={event => setRoomDetails({ id: parentChannel?.id ?? channel.id, trigger: event.currentTarget })}>{title}</button> : title}</h3>
-            {!searchOpen && channel && <div className="thread-subtitle">
+            {!(searchOpen && starredView) && channel && <div className="thread-subtitle">
               {parentChannel ? <button className="thread-room-title" type="button" aria-expanded={details?.id === channel.id}
                 onClick={event => setRoomDetails({ id: channel.id, trigger: event.currentTarget })}>{channel.name}</button>
                 : <span>{channel.member === false ? 'Управление' : channel.kind === 'group' ? 'Группа' :
                   topic !== undefined ? topic || 'Общий чат' : 'Канал'}</span>}
             </div>}
-            {!searchOpen && target?.kind === 'direct' && <span className="meta">{isGroup(target.conversation) ? 'Группа' : 'Личная беседа'}</span>}
+            {!(searchOpen && starredView) && target?.kind === 'direct' && <span className="meta">{isGroup(target.conversation) ? 'Группа' : 'Личная беседа'}</span>}
           </div>
+          {(searchOpen && starredView || currentSearchScope) && <button ref={headerSearchButton} type="button" className="secondary icon-button"
+            aria-label={searchOpen && starredView ? 'Поиск в избранном' : 'Поиск по сообщениям'}
+            aria-expanded={headerSearchOpen} aria-controls="thread-search" disabled={sending} onClick={toggleHeaderSearch}><Icon name="search" /></button>}
           {!searchOpen && activeMenu && <button className="secondary icon-button chat-thread-menu" type="button"
-            aria-label="Действия чата" aria-haspopup="menu" aria-expanded={Boolean(menu?.toggle)} onClick={event => {
+            aria-label="Действия чата" aria-haspopup="menu" aria-expanded={Boolean(menu?.toggle)} disabled={sending} onClick={event => {
               if (menu?.toggle) closeMenu(); else setMenu({item: activeMenu, trigger: event.currentTarget, toggle: true});
             }}><Icon name="more" /></button>}
-          {searchOpen && starredView && <button ref={favoriteSearchButton} type="button" className="secondary icon-button"
-            aria-label="Поиск в избранном" aria-expanded={favoriteSearchOpen} aria-controls="favorite-search"
-            onClick={() => favoriteSearchOpen ? closeFavoriteSearch() : setFavoriteSearchOpen(true)}><Icon name="search" /></button>}
           {searchOpen && <button className="secondary chat-close-search" type="button" onClick={closeSearch}
             aria-label={target ? 'Вернуться в чат' : 'Закрыть поиск'}>
             <Icon name="close" /><span>{target ? 'Вернуться в чат' : 'Закрыть поиск'}</span>
           </button>}
-          {!searchOpen && searchPosition && <button className="secondary" type="button" onClick={() => setSearchOpen(true)}>К результатам</button>}
+          {!searchOpen && searchPosition && <button className="secondary" type="button" onClick={() => {
+            setSearchOpen(true);
+            setHeaderSearchOpen(!starredView || Boolean(search));
+          }}>К результатам</button>}
         </header>}
-        {searchOpen && starredView && <form id="favorite-search" className="chat-favorites-search" hidden={!favoriteSearchOpen} onKeyDown={event => {
-          if (event.key === 'Escape') { event.stopPropagation(); closeFavoriteSearch(); }
+        {(searchOpen && starredView || currentSearchScope) && <form id="thread-search" className="chat-header-search" hidden={!headerSearchOpen}
+          key={searchOpen && starredView ? 'favorites' : target && chatKey(target)} onKeyDown={event => {
+          if (event.key === 'Escape') { event.stopPropagation(); toggleHeaderSearch(); }
         }} onSubmit={event => {
           event.preventDefault();
-          showResults(String(new FormData(event.currentTarget).get('favorite-query') ?? '').trim(), true);
-        }}><SearchField ref={favoriteSearchField} name="favorite-query" label="Поиск в избранном" maxLength={100}
-          defaultValue={search} submit={{ disabled: false }} /></form>}
+          const value = String(new FormData(event.currentTarget).get('thread-query') ?? '').trim();
+          if (value || searchOpen && starredView) showResults(value, searchOpen && starredView);
+        }}><SearchField ref={headerSearchField} name="thread-query" label={searchOpen && starredView ? 'Поиск в избранном' : 'Поиск по сообщениям'}
+          maxLength={100} defaultValue={search} submit={{ disabled: sending }} /></form>}
         {searchOpen ? <ChatMessages key={'search:' + searchRefresh} messages={found} channels={channels} open={(message, top) => void openMessage(message, top)}
           returnPosition={searchPosition} page={resultPage} activity={{ request, fail, update: (items, stars) => {
             if (starredView && stars && items.some(item => !item.starred)) threadTitle.current?.focus({ preventScroll: true });
@@ -1189,24 +1288,30 @@ export function Chats({ people, userId, directRecipient, request, fail, clearErr
     </div>
     {menu && actions.length > 0 && <ChatMenu menu={menu} actions={actions} close={closeMenu} />}
     {creating && <CreateRoom people={people.filter(person => person.id !== userId)} management={management} request={request}
-      close={() => setCreating(false)} created={(id, kind, name, avatar, firstTopic, topicId) => {
+      close={() => setCreating(false)} created={(id, kind, name, avatar, firstTopic, topicId, arrival) => {
         setCreating(false);
         setChannels(items => {
           const next = new Map(items.map(item => [item.id, item]));
-          if (!next.has(id)) next.set(id, {id, kind, name, avatar, private: true, managed: true, canManage: true, independentTopics: Boolean(topicId)});
+          const current = next.get(id);
+          if (!current) next.set(id, {id, kind, name, avatar, private: true, managed: true, canManage: true, independentTopics: Boolean(topicId), arrival});
+          else if (arrival && !current.arrival) next.set(id, { ...current, arrival });
           if (topicId && firstTopic && !next.has(topicId)) next.set(topicId, {id: topicId, kind: 'group', name: firstTopic, avatar,
             private: true, managed: true, canManage: true, parentId: id, parentName: name});
           return [...next.values()];
         });
         setExpanded(ids => new Set([...ids, id]));
         setFilter('all');
+        setListQuery('');
         show({kind: 'channel', id: topicId ?? id, topic: kind === 'group' || topicId ? '' : firstTopic});
         changedRoom();
       }} />}
-    {leaving && <Dialog title={leaving.kind === 'group' ? 'Покинуть группу?' : 'Покинуть канал?'} close={() => {if (!leavingBusy) setLeaving(undefined);}}>
-      <p>{leaving.name}. После выхода история и вложения будут недоступны.</p>
+    {leaving && <Dialog title={'anchor' in leaving ? 'Удалить чат?' : leaving.kind === 'group' ? 'Покинуть группу?' : 'Покинуть канал?'}
+      close={() => {if (!leavingBusy) setLeaving(undefined);}}>
+      <p>{'anchor' in leaving ? `Переписка с ${conversationTitle(leaving.conversation)} будет удалена только у вас. У собеседника история сохранится.`
+        : `${leaving.name}. После выхода история и вложения будут недоступны.`}</p>
       <div className="actions"><button className="secondary" type="button" disabled={leavingBusy} onClick={() => setLeaving(undefined)}>Отмена</button>
-        <button className="secondary danger" type="button" disabled={leavingBusy} onClick={() => void leaveRoom()}>Покинуть</button></div>
+        <button className="secondary danger" type="button" disabled={leavingBusy} onClick={() => void leaveRoom()}>
+          {'anchor' in leaving ? 'Удалить чат' : 'Покинуть'}</button></div>
     </Dialog>}
   </section>;
 }

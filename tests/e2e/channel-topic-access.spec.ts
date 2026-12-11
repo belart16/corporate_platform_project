@@ -48,6 +48,30 @@ test('US-006 отдельное членство в теме, приглашен
     });
     expect(protectedFile.status()).toBe(201);
     const { id: secret } = await protectedFile.json();
+    const proprietor = await contexts[0].newPage();
+    await proprietor.goto('/');
+    const ownerList = proprietor.getByRole('list', { name: 'Беседы и каналы', exact: true });
+    const ownerRow = ownerList.getByRole('button', { name, exact: true });
+    await expect(ownerList.getByRole('listitem').first()).toContainText(name);
+    await ownerRow.click();
+    const topics = ownerRow.locator('xpath=ancestor::li[1]').locator('.chat-topics');
+    const secondRow = topics.getByRole('button', { name: secondTopic, exact: true });
+    await secondRow.click();
+    await proprietor.getByRole('button', { name: 'Действия чата', exact: true }).click();
+    await proprietor.getByRole('menuitem', { name: 'Закрепить', exact: true }).click();
+    await expect(topics.getByRole('button').first()).toHaveAccessibleName(secondTopic);
+    await proprietor.reload();
+    await expect(topics.getByRole('button').first()).toHaveAccessibleName(secondTopic);
+    await secondRow.click({ button: 'right' });
+    await proprietor.getByRole('menuitem', { name: 'Открепить', exact: true }).click();
+    await expect(topics.getByRole('button').first()).toHaveAccessibleName(firstTopic);
+    await proprietor.getByRole('button', { name: 'Поиск по сообщениям', exact: true }).click();
+    await proprietor.getByRole('searchbox', { name: 'Поиск по сообщениям', exact: true }).fill(suffix);
+    await proprietor.getByRole('button', { name: 'Найти', exact: true }).click();
+    const results = proprietor.getByRole('region', { name: 'Результаты поиска', exact: true });
+    await expect(results.getByText(privateText, { exact: true })).toBeVisible();
+    await expect(results.getByText('Согласование договора ' + suffix, { exact: true })).toHaveCount(0);
+    await proprietor.close();
     const subscriptions = (id: number, subscribed: boolean) => director.post(`${request}/channel-management/${id}/members`,
       { data: { userId: participantId, subscribed } });
     expect((await subscriptions(first, true)).status()).toBe(201);
@@ -59,7 +83,8 @@ test('US-006 отдельное членство в теме, приглашен
     expect(await (await participant.get(`${request}/messages?${new URLSearchParams({ q: privateText })}`)).json()).toEqual([]);
     expect((await outsider.get(path + '/topics')).status()).toBe(404);
     expect((await outsider.get(`${request}/channels/${first}/notices`)).status()).toBe(404);
-    expect(await (await participant.get(`${request}/channels/${first}/notices`)).json()).toEqual([
+    const notices = await (await participant.get(`${request}/channels/${first}/notices`)).json() as { text: string }[];
+    expect(notices.filter(notice => notice.text.includes('добавил(а)'))).toEqual([
       expect.objectContaining({ text: 'Директор добавил(а) Исполнитель' })
     ]);
 

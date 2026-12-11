@@ -347,6 +347,15 @@
         }
       }
     },
+    "/api/v1/chat/direct/{id}/clear": {
+      "post": {
+        "summary": "Скрыть историю личного чата текущего сотрудника по указанное сообщение включительно",
+        "parameters": [{"$ref": "#/components/parameters/ChatChannelId"}, {"$ref": "#/components/parameters/PlatformOrigin"}],
+        "responses": {"201": {"description": "Персональная граница истории", "content": {"application/json": {"schema": {
+          "type": "object", "required": ["conversation", "through"], "properties": {"conversation": {"type": "string"}, "through": {"type": "integer"}}
+        }}}}, "404": {"description": "Личная переписка недоступна"}}
+      }
+    },
     "/api/v1/chat/direct/{id}": {
       "get": {
         "summary": "Последнее сообщение личной беседы с контактом из доступного справочника",
@@ -423,6 +432,7 @@
         "summary": "До 100 сообщений канала или выбранной темы",
         "parameters": [{"$ref": "#/components/parameters/ChatChannelId"},
           {"name": "topic", "in": "query", "schema": {"type": "string", "maxLength": 60}},
+          {"name": "q", "in": "query", "schema": {"type": "string", "maxLength": 100}},
           {"$ref": "#/components/parameters/ChatBefore"},
           {"$ref": "#/components/parameters/ChatAround"}, {"$ref": "#/components/parameters/ChatAfter"}],
         "responses": {
@@ -436,7 +446,7 @@
     },
     "/api/v1/channels/{id}/notices": {
       "get": {
-        "summary": "Последние служебные записи о приглашениях в доступный чат",
+        "summary": "Последние служебные записи о создании и приглашениях в доступный чат",
         "parameters": [{"$ref": "#/components/parameters/ChatChannelId"}],
         "responses": {"200": {"description": "До 100 записей в порядке появления", "content": {"application/json": {"schema": {
           "type": "array", "items": {"$ref": "#/components/schemas/RoomNotice"}
@@ -496,7 +506,8 @@
         }, "required": ["departmentId", "name"], "additionalProperties": false}}}},
         "responses": {
           "201": {"description": "Канал создан. topicId присутствует для отдельной первой темы", "content": {"application/json": {"schema": {
-            "type": "object", "required": ["id"], "properties": {"id": {"type": "integer"}, "topicId": {"type": "integer"}}
+            "type": "object", "required": ["id"], "properties": {"id": {"type": "integer"}, "topicId": {"type": "integer"},
+              "createdAt": {"type": "string", "format": "date-time"}, "creator": {"type": "string"}}
           }}}},
           "400": {"description": "Неверный запрос или имя уже занято в Zulip"},
           "401": {"description": "Требуется активная сессия"},
@@ -801,7 +812,7 @@
         "parameters": [{"$ref": "#/components/parameters/PlatformOrigin"}, {"name": "id", "in": "path", "required": true, "schema": {"type": "integer", "minimum": 1}}],
         "requestBody": {"required": true, "content": {"application/json": {"schema": {
           "type": "object", "required": ["selection", "selected"], "additionalProperties": false,
-          "properties": {"selection": {"enum": ["starred", "1f44d", "2764", "1f389", "1f440"]}, "selected": {"type": "boolean"}}
+          "properties": {"selection": {"enum": ["starred", "1f44d", "2764", "1f44c", "1f525", "2705", "1f60a", "1f609", "1f62d", "1f605", "1f979", "1f607"]}, "selected": {"type": "boolean"}}
         }}}},
         "responses": {
           "201": {"description": "Подтверждённое состояние", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MessageActivity"}}}},
@@ -2720,6 +2731,8 @@
       "ChatId": {
         "type": "object",
         "properties": {
+          "createdAt": {"type": "string", "format": "date-time"},
+          "creator": {"type": "string"},
           "id": {
             "type": "integer",
             "minimum": 1
@@ -2761,7 +2774,7 @@
         "parentId": {"type": ["integer", "null"]}, "independentTopics": {"type": "boolean"}
       }},
       "MessageReaction": {"type": "object", "required": ["code", "count", "selected"], "additionalProperties": false, "properties": {
-        "code": {"enum": ["1f44d", "2764", "1f389", "1f440"]}, "count": {"type": "integer", "minimum": 1}, "selected": {"type": "boolean"}
+        "code": {"enum": ["1f44d", "2764", "1f44c", "1f525", "2705", "1f60a", "1f609", "1f62d", "1f605", "1f979", "1f607"]}, "count": {"type": "integer", "minimum": 1}, "selected": {"type": "boolean"}
       }},
       "MessageActivity": {"type": "object", "required": ["id", "starred", "reactions"], "additionalProperties": false, "properties": {
         "id": {"type": "integer", "minimum": 1}, "starred": {"type": "boolean"},

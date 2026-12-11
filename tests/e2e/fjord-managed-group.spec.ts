@@ -52,6 +52,8 @@ test('EN-008 именованная группа, аватар и два реж�
     const channel = `/api/v1/channels/${id}`;
     const room = page.getByRole('region', {name:'Группа ' + name});
     await expect(room).toBeVisible();
+    await expect(room.getByText(`Назначающий создал(а) группу «${name}»`, {exact: true})).toBeVisible();
+    await expect(page.getByRole('list', {name:'Беседы и каналы', exact:true}).getByRole('listitem').first()).toContainText(name);
     await expect(page.getByRole('complementary', {name:'Диалоги'}).getByRole('button', {name, exact:true})).not.toHaveAttribute('aria-expanded');
     expect((await (await a.get(settings + '/members')).json()).map((person: {id:string}) => person.id)).toEqual(expect.arrayContaining(ids.slice(0, 2)));
     const multipart = new FormData();
@@ -107,7 +109,8 @@ test('EN-008 именованная группа, аватар и два реж�
     expect(await (await c.get(message + '/files/1')).text()).toBe('Synthetic group attachment');
     const observer = await contexts[2].newPage();
     await observer.goto('/');
-    await observer.getByRole('complementary', {name:'Диалоги'}).getByRole('button', {name:name + ' план', exact:true}).click({button:'right'});
+    await observer.getByRole('complementary', {name:'Диалоги'}).getByRole('button', {name:name + ' план', exact:true}).click();
+    await observer.getByRole('button', {name:'Действия чата', exact:true}).click();
     await observer.getByRole('menuitem', {name:'Покинуть группу'}).click();
     await observer.getByRole('button', {name:'Покинуть', exact:true}).click();
     await expect(observer.getByRole('button', {name:name + ' план', exact:true})).toHaveCount(0);

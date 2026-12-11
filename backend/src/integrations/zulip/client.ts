@@ -6,13 +6,14 @@ import { unseal, seal } from '../../auth/crypto.js';
 import { db, transaction } from '../../db.js';
 import { chatTransferTimeout, fetchUpstream, safeAttachmentName } from '../../http.js';
 
-type Credential = { email: string; key: string };
+type Credential = { email: string; key: string; platformUserId?: string };
 type PersonalCredential = Credential & { externalId: number };
 type Reaction = { emoji_code: string; reaction_type: string; user_id: number };
 export type Message = { id: number; sender_full_name: string; sender_id: number; content: string; subject: string;
   timestamp?: number; flags?: string[]; reactions?: Reaction[]; stream_id?: number;
   display_recipient?: string | { id: number; full_name: string }[] };
-const reactionNames = { '1f44d': 'thumbs_up', '2764': 'heart', '1f389': 'tada', '1f440': 'eyes' } as const;
+const reactionNames = { '1f44d': 'thumbs_up', '2764': 'heart', '1f44c': 'ok', '1f525': 'fire', '2705': 'check',
+  '1f60a': 'blush', '1f609': 'wink', '1f62d': 'sob', '1f605': 'sweat_smile', '1f979': 'face_holding_back_tears', '1f607': 'innocent' } as const;
 type ReactionCode = keyof typeof reactionNames;
 type Subscription = { stream_id: number; name: string; invite_only: boolean; first_message_id?: number | null };
 const origin = () => {
@@ -50,7 +51,7 @@ export async function individual(userId: string, sql: typeof db | PoolClient = d
     "SELECT email, credential, external_id FROM zulip_identity WHERE user_id = $1 AND NOT revoke_pending AND credential <> ''", [userId]
   );
   if (!row) throw new NotFoundException('Учётная запись Zulip недоступна');
-  return { email: row.email, key: unseal(row.credential, userId), externalId: Number(row.external_id) };
+  return { email: row.email, key: unseal(row.credential, userId), externalId: Number(row.external_id), platformUserId: userId };
 }
 
 export async function keyFor(email: string, password: string): Promise<Credential> {
@@ -129,10 +130,26 @@ export async function requireSubscription(credential: Credential, id: number) {
   if (!(await subscriptions(credential)).some(channel => channel.stream_id === id)) throw new NotFoundException();
 }
 
+async function directClearances(credential: Credential) {
+  if (!credential.platformUserId) return new Map<string, number>();
+  const { rows } = await db.query<{ conversation_key: string; through_message_id: string }>(
+    'SELECT conversation_key, through_message_id FROM chat_direct_cleared WHERE user_id = $1', [credential.platformUserId]);
+  return new Map(rows.map(row => [row.conversation_key, Number(row.through_message_id)]));
+}
+
+function directVisible(message: Message, cutoffs: Map<string, number>) {
+  if (!cutoffs.size) return true;
+  const members = directMembers(message);
+  return !members || message.id > (cutoffs.get(members.map(member => member.id).join(',')) ?? 0);
+}
+
 export async function subscribedMessages(credential: Credential, messages: Message[]) {
-  if (!messages.some(message => message.stream_id !== undefined)) return messages;
-  const ids = new Set((await subscriptions(credential)).map(channel => channel.stream_id));
-  return messages.filter(message => message.stream_id === undefined || ids.has(message.stream_id));
+  const [cutoffs, channels] = await Promise.all([
+    messages.some(message => message.stream_id === undefined) ? directClearances(credential) : new Map<string, number>(),
+    messages.some(message => message.stream_id !== undefined) ? subscriptions(credential) : []
+  ]);
+  const ids = new Set(channels.map(channel => channel.stream_id));
+  return messages.filter(message => message.stream_id === undefined ? directVisible(message, cutoffs) : ids.has(message.stream_id));
 }
 
 type HistoryQuery = { search?: string; recipients?: number[]; channel?: { id: number; topic?: string };
@@ -149,16 +166,18 @@ async function messagesById(credential: Credential, ids: number[]) {
 }
 
 export async function chatUnread(credential: Credential & { externalId: number }) {
-  const params = messageRange('newest', 1_000, 0);
+  const params = messageRange('newest', 2_500, 0);
   params.set('narrow', JSON.stringify([{ operator: 'is', operand: 'unread' },
     { operator: 'sender', operand: credential.externalId, negated: true }]));
   const direct: Record<string, number> = {};
   const channels = new Map<number, Map<string, { name: string; count: number }>>();
+  const cutoffs = await directClearances(credential);
   for (;;) {
     const { messages, found_oldest } = await zulip<{ messages: Message[]; found_oldest: boolean }>('messages?' + params, credential);
     for (const message of messages) {
       if (message.sender_id === credential.externalId) continue;
       if (message.stream_id === undefined) {
+        if (!directVisible(message, cutoffs)) continue;
         const members = directMembers(message);
         if (!members?.some(member => member.id === credential.externalId)) continue;
         const key = members.map(member => member.id).join(',');
@@ -205,7 +224,7 @@ export async function recentChats(credential: Credential & { externalId: number 
       directMembers(message)?.some(member => member.id === credential.externalId)));
   }
   const activeChannels = available.filter(channel => channel.first_message_id !== null);
-  if (!activeChannels.length) return messages.map(message => messageView(message, credential.externalId));
+  if (!activeChannels.length) return (await subscribedMessages(credential, messages)).map(message => messageView(message, credential.externalId));
   const channelHistory = messageRange('newest', 500, 0);
   channelHistory.set('narrow', JSON.stringify([{ operator: 'is', operand: 'dm', negated: true }]));
   const page = await zulip<{ messages: Message[] }>('messages?' + channelHistory, credential);
@@ -261,7 +280,8 @@ export async function history(credential: Credential, { search, recipients, chan
       return messages.filter(message => message.stream_id === channel.id);
     }
     const visible = await subscribedMessages(credential, messages);
-    if (visible.length || !messages.length || (after === undefined ? found_oldest : found_newest) || around !== undefined) return visible;
+    if (visible.length || !messages.length || (after === undefined ? found_oldest : found_newest) || around !== undefined ||
+        (recipients && after === undefined)) return visible;
     params.set('anchor', String(after === undefined ? messages[0].id : messages.at(-1)!.id));
   }
 }
@@ -290,15 +310,36 @@ export async function revokeUnlinkedZulip(email: string) {
   await zulip('users/' + own.user_id, admin, { method: 'DELETE' });
 }
 
-export async function visibleMessage(messageId: number, credential: Credential) {
+async function getMessage(messageId: number, credential: Credential) {
   try {
     const { message } = await zulip<{ message: Message }>(`messages/${messageId}?apply_markdown=false&allow_empty_topic_name=true`, credential);
-    if (message.stream_id !== undefined) await requireSubscription(credential, message.stream_id);
     return message;
   } catch (error) {
     if (error instanceof BadRequestException) throw new NotFoundException();
     throw error;
   }
+}
+
+export async function visibleMessage(messageId: number, credential: Credential) {
+  const message = await getMessage(messageId, credential);
+  if (message.stream_id !== undefined) await requireSubscription(credential, message.stream_id);
+  else if (!directVisible(message, await directClearances(credential))) throw new NotFoundException();
+  return message;
+}
+
+export async function clearDirectChat(id: number, credential: PersonalCredential & { platformUserId: string }, verify: () => Promise<unknown>) {
+  const message = await getMessage(id, credential);
+  const members = directMembers(message);
+  if (message.stream_id !== undefined || !members || members.length > 2 || !members.some(member => member.id === credential.externalId)) {
+    throw new NotFoundException();
+  }
+  const key = members.map(member => member.id).join(',');
+  await verify();
+  const { rows: [saved] } = await db.query<{ through_message_id: string }>(`INSERT INTO chat_direct_cleared (user_id, conversation_key, through_message_id)
+    VALUES ($1, $2, $3) ON CONFLICT (user_id, conversation_key) DO UPDATE
+    SET through_message_id = GREATEST(chat_direct_cleared.through_message_id, EXCLUDED.through_message_id) RETURNING through_message_id`,
+    [credential.platformUserId, key, message.id]);
+  return { conversation: key, through: Number(saved.through_message_id) };
 }
 
 export async function fileFor(messageId: number, index: number, credential: Credential) {

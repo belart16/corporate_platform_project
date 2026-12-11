@@ -59,7 +59,8 @@ function HistorySetting({value, change}: {value: boolean; change: (value: boolea
 }
 
 export function CreateRoom({people, management, request, close, created}: {people: RoomPerson[]; management?: RoomManagement;
-  request: Request; close: () => void; created: (id: number, kind: Kind, name: string, avatar: string | null, firstTopic?: string, topicId?: number) => void}) {
+  request: Request; close: () => void; created: (id: number, kind: Kind, name: string, avatar: string | null,
+    firstTopic?: string, topicId?: number, arrival?: Channel['arrival']) => void}) {
   const [kind, setKind] = useState<Kind>();
   const [selecting, setSelecting] = useState(false);
   const [name, setName] = useState('');
@@ -93,9 +94,11 @@ export function CreateRoom({people, management, request, close, created}: {peopl
     setError('');
     try {
       const data = {name: name.trim(), avatar, historyForNewMembers, memberIds: members};
-      const result = await request<{id: number; topicId?: number}>(kind === 'group' ? '/channel-management/groups' : '/channel-management',
+      const result = await request<{id: number; topicId?: number; createdAt?: string; creator?: string}>(kind === 'group' ? '/channel-management/groups' : '/channel-management',
         'POST', kind === 'group' ? data : {...data, departmentId, firstTopic: firstTopic.trim(), topicAccess: 'independent'});
-      created(result.id, kind, data.name, avatar, kind === 'channel' ? firstTopic.trim() : undefined, result.topicId);
+      const arrival = result.createdAt && result.creator ? { id: 'creation:' + result.id, at: result.createdAt, channelId: result.id,
+        text: `${result.creator} создал(а) ${kind === 'group' ? 'группу' : 'канал'} «${data.name}»` } : undefined;
+      created(result.id, kind, data.name, avatar, kind === 'channel' ? firstTopic.trim() : undefined, result.topicId, arrival);
     } catch (reason) { setError(reason instanceof Error ? reason.message : 'Не удалось создать чат.'); }
     finally { setBusy(false); }
   }

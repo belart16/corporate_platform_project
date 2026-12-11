@@ -38,6 +38,10 @@ export function pinKey(target: DirectChat | ChannelChat) {
   return target.kind === 'direct' ? chatKey(target) : 'channel:' + target.id;
 }
 
+export function topicPinKey(parentId: number, topic: string, childId?: number) {
+  return childId === undefined ? `topic:${parentId}:${topicKey(topic)}` : `topic-room:${childId}`;
+}
+
 export function RoomAvatar({name, avatar}: {name: string; avatar?: string | null}) {
   if (avatar?.startsWith('data:image/jpeg;base64,')) return <img alt="" className="avatar chat-room-image" src={avatar} />;
   return <span className="chat-avatar-tint" data-tint={avatar}><Avatar name={name} /></span>;
@@ -97,12 +101,15 @@ export function DirectEntry({ item, active, disabled, unread, pinned, menu, choo
   </li>;
 }
 
-export function ChannelEntry({ channel, expanded, active, latest, unread, pinned, disabled, menu, request, fail, toggle, choose, revision, topicForm, available }: {
+export function ChannelEntry({ channel, expanded, active, latest, unread, pinned, disabled, menu, request, fail, toggle, choose, revision,
+  topicForm, available, topicPinned, topicMenu }: {
   channel: Channel; expanded: boolean; active?: ChannelChat; latest?: Message; unread: TopicUnread[]; pinned: boolean; disabled: boolean;
   choose: (topic: string | null, button: HTMLButtonElement) => void;
   menu: RowMenu; request: Request; fail: (error: unknown) => void; toggle: (button: HTMLButtonElement) => void; revision: number;
   topicForm?: React.ReactNode;
   available?: { name: string; latest?: Message; arrival?: RoomNotice }[];
+  topicPinned: (topic: string) => boolean;
+  topicMenu: (topic: string, trigger: HTMLElement, point?: {x: number; y: number}) => void;
 }) {
   const [topics, setTopics] = useState<string[]>();
   const expandable = channel.kind !== 'group' && (channel.member !== false || channel.partial);
@@ -115,6 +122,7 @@ export function ChannelEntry({ channel, expanded, active, latest, unread, pinned
     return () => { current = false; };
   }, [channel.id, channel.independentTopics, expanded, expandable, latest?.id, request, fail, revision]);
   const choices = available?.map(item => item.name) ?? topics;
+  const ordered = choices?.slice().sort((left, right) => Number(topicPinned(right)) - Number(topicPinned(left)));
   const listId = 'channel-topics-' + channel.id;
   const totalUnread = unread.reduce((total, topic) => total + topic.count, 0);
   const description = unreadDescription(totalUnread);
@@ -136,7 +144,7 @@ export function ChannelEntry({ channel, expanded, active, latest, unread, pinned
       </button>
     </div>
     {expandable && <ul className="chat-topics" id={listId} hidden={!expanded || choices === undefined}>
-      {choices?.map(topic => {
+      {ordered?.map(topic => {
         const key = topicKey(topic);
         const count = unread.find(item => topicKey(item.name) === key)?.count ?? 0;
         const dedicated = available?.find(item => item.name === topic);
@@ -145,9 +153,11 @@ export function ChannelEntry({ channel, expanded, active, latest, unread, pinned
         return <li key={topic}>
           <button className="chat-topic-row" type="button" aria-label={topic || 'Общий чат'} disabled={disabled} aria-description={unreadDescription(count)}
             aria-current={active?.topic !== undefined && topicKey(active.topic) === key ? 'page' : undefined}
+            aria-haspopup="menu" {...rowMenu((trigger, point) => topicMenu(topic, trigger, point))}
             onClick={event => choose(topic, event.currentTarget)}>
             <span className="chat-row-text" title={topic}>{topic || 'Общий чат'}</span>
-            <RowAside latest={dedicated?.latest ?? (latest && topicKey(latest.topic) === key ? latest : undefined)} date={invitationDate} unread={count} />
+            <RowAside latest={dedicated?.latest ?? (latest && topicKey(latest.topic) === key ? latest : undefined)} date={invitationDate}
+              unread={count} pinned={topicPinned(topic)} />
           </button>
         </li>;
       })}

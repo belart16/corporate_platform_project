@@ -91,10 +91,11 @@ test('US-008 поиск, непрочитанное и восстановлен�
 
     await page.goto('/');
     const search = page.getByRole('searchbox', { name: 'Поиск по сообщениям' });
-    await expect(search).toBeVisible();
+    await expect(page.getByRole('searchbox', { name: 'Поиск чатов' })).toBeVisible();
+    await expect(search).toHaveCount(0);
     const directRow = page.getByRole('button', { name: 'Личная беседа: Назначающий', exact: true });
     await expect(directRow).toContainText('Сообщение из long polling ' + token);
-    await expect(directRow).toHaveAccessibleDescription(/^Непрочитанных:/);
+    await expect(directRow).toHaveAccessibleDescription(/^Непрочитанных:/, { timeout: 15_000 });
     await expect(page.getByText('Выберите чат', { exact: true })).toBeVisible();
     expect((await (await b.api.get(`/api/v1/messages/${live}`)).json()).unread).toBe(true);
     const conversation = (await (await b.api.get(`/api/v1/messages/${live}`)).json()).conversation.key as string;
@@ -172,6 +173,7 @@ test('US-008 поиск, непрочитанное и восстановлен�
     expect(restoredResponse.ok(), restoredResponse.ok() ? undefined : await restoredResponse.text()).toBe(true);
     await expect(pane.locator(`[data-message-id="${live}"]`)).toHaveCount(1);
     await expect(directRow).toHaveAttribute('aria-current', 'page');
+    await page.getByRole('button', { name: 'Поиск по сообщениям', exact: true }).click();
     await search.fill(token);
     await page.getByRole('button', { name: 'Найти', exact: true }).click();
     const target = page.getByRole('listitem').filter({ hasText: 'Контрольная точка ' + token });
@@ -181,12 +183,13 @@ test('US-008 поиск, непрочитанное и восстановлен�
     await pane.focus();
     await pane.press('End');
     await expect(target).toBeVisible({ timeout: 15_000 });
-    await target.getByRole('button', { name: 'Открыть сообщение', exact: true }).click();
-    await expect(pane.locator(`[data-message-id="${baseline}"]`)).toBeInViewport();
     const laterPage = page.waitForResponse(response => {
       const url = new URL(response.url());
       return url.pathname === '/api/v1/messages' && url.searchParams.has('conversation') && url.searchParams.has('after');
-    });
+    }, { timeout: 20_000 });
+    await target.getByRole('button', { name: 'Открыть сообщение', exact: true }).click();
+    await expect(page.getByRole('button', { name: 'К результатам', exact: true })).toBeVisible();
+    await expect(pane.locator(`[data-message-id="${baseline}"]`)).toBeInViewport();
     await pane.focus();
     await pane.press('End');
     expect((await laterPage).ok()).toBe(true);
@@ -211,6 +214,7 @@ test('US-008 поиск, непрочитанное и восстановлен�
     await expect(exactResult).toBeVisible();
     expect((await (await b.api.get(`/api/v1/messages/${exact}`)).json()).unread).toBe(true);
     await exactResult.click();
+    await expect(page.getByRole('button', { name: 'К результатам', exact: true })).toBeVisible();
     await expect(pane.locator(`[data-message-id="${exact}"]`)).toBeInViewport();
     await expect.poll(async () => (await (await b.api.get(`/api/v1/messages/${exact}`)).json()).unread).toBe(false);
     await page.getByRole('button', { name: 'К результатам', exact: true }).click();

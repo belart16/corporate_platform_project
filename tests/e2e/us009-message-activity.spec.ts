@@ -39,6 +39,8 @@ test('US-009 реакции видны собеседникам, избранн�
     await action.press('Shift+F10');
     const menu = second.getByRole('menu', { name: 'Действия с сообщением' });
     await expect(menu.getByRole('menuitemcheckbox', { name: 'Палец вверх' })).toBeFocused();
+    await expect(menu.getByRole('menuitemcheckbox')).toHaveCount(11);
+    await expect(menu.getByRole('menuitemcheckbox', { name: /Праздник|Смотрю/ })).toHaveCount(0);
     await second.keyboard.press('Escape');
     await expect(action).toBeFocused();
     let injected = false;
@@ -106,5 +108,26 @@ test('US-009 реакции видны собеседникам, избранн�
     await menu.getByRole('menuitem', { name: 'Убрать из избранного', exact: true }).click();
     await expect(message(second)).not.toContainText('В избранном');
     expect(await (await b.request.get(favorites)).json()).toEqual([]);
+
+    const short = await a.request.post('/api/v1/messages', { data: { recipientId: recipient, content: '👍❤️👌' } });
+    expect(short.status()).toBe(201);
+    const { id: shortId } = await short.json();
+    for (const selection of ['1f44c', '1f525', '2705', '1f60a', '1f609', '1f62d', '1f605', '1f979', '1f607']) {
+      expect((await a.request.post(`/api/v1/messages/${shortId}/activity`, { data: { selection, selected: true } })).status()).toBe(201);
+    }
+    await second.reload();
+    const chips = second.locator(`[data-message-id="${shortId}"] .message-reaction`);
+    await expect(chips).toHaveCount(9);
+    const rows = await chips.evaluateAll(items => {
+      const positions = new Map<number, number>();
+      for (const item of items) {
+        const top = item.getBoundingClientRect().top;
+        positions.set(top, (positions.get(top) ?? 0) + 1);
+      }
+      return [...positions.values()];
+    });
+    expect(rows.length).toBeGreaterThan(1);
+    expect(Math.max(...rows)).toBeLessThanOrEqual(4);
+    await expect(second.getByText('Сохраняем…', { exact: true })).toHaveCount(0);
   } finally { await Promise.all(contexts.map(context => context.close())); }
 });
