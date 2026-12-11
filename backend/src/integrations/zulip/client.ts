@@ -7,8 +7,13 @@ import { db, transaction } from '../../db.js';
 import { chatTransferTimeout, fetchUpstream, safeAttachmentName } from '../../http.js';
 
 type Credential = { email: string; key: string };
+type PersonalCredential = Credential & { externalId: number };
+type Reaction = { emoji_code: string; reaction_type: string; user_id: number };
 export type Message = { id: number; sender_full_name: string; sender_id: number; content: string; subject: string;
-  timestamp?: number; flags?: string[]; stream_id?: number; display_recipient?: string | { id: number; full_name: string }[] };
+  timestamp?: number; flags?: string[]; reactions?: Reaction[]; stream_id?: number;
+  display_recipient?: string | { id: number; full_name: string }[] };
+const reactionNames = { '1f44d': 'thumbs_up', '2764': 'heart', '1f389': 'tada', '1f440': 'eyes' } as const;
+type ReactionCode = keyof typeof reactionNames;
 type Subscription = { stream_id: number; name: string; invite_only: boolean; first_message_id?: number | null };
 const origin = () => {
   if (!process.env.ZULIP_ORIGIN) throw new ServiceUnavailableException('Zulip не настроен');
@@ -110,7 +115,7 @@ export async function provision(userId: string, email: string, name: string, pas
 export async function queue(credential: Credential) {
   return zulip<{ queue_id: string; last_event_id: number }>('register', credential, {
     method: 'POST', body: new URLSearchParams({
-      event_types: '["message","subscription","update_message_flags"]', fetch_event_types: '[]',
+      event_types: '["message","subscription","update_message_flags","reaction"]', fetch_event_types: '[]',
       apply_markdown: 'false', allow_empty_topic_name: 'true'
     })
   });
@@ -131,7 +136,7 @@ export async function subscribedMessages(credential: Credential, messages: Messa
 }
 
 type HistoryQuery = { search?: string; recipients?: number[]; channel?: { id: number; topic?: string };
-  before?: number; around?: number; unread?: boolean };
+  before?: number; around?: number; unread?: boolean; starred?: boolean };
 
 function messageRange(anchor: number | 'newest', before: number, after: number, includeAnchor = false) {
   return new URLSearchParams({ anchor: String(anchor), num_before: String(before), num_after: String(after),
@@ -237,7 +242,7 @@ export async function readChatMessages(credential: Credential & { externalId: nu
   await addReadFlag(credential, ids);
 }
 
-export async function history(credential: Credential, { search, recipients, channel, before, around, unread }: HistoryQuery = {}) {
+export async function history(credential: Credential, { search, recipients, channel, before, around, unread, starred }: HistoryQuery = {}) {
   const params = around === undefined ? messageRange(before ?? 'newest', 100, 0) : messageRange(around, 49, 50, true);
   const narrow = [];
   if (search) narrow.push({ operator: 'search', operand: search });
@@ -245,6 +250,7 @@ export async function history(credential: Credential, { search, recipients, chan
   if (channel) narrow.push({ operator: 'channel', operand: channel.id });
   if (channel?.topic !== undefined) narrow.push({ operator: 'topic', operand: channel.topic });
   if (unread) narrow.push({ operator: 'is', operand: 'unread' });
+  if (starred) narrow.push({ operator: 'is', operand: 'starred' });
   if (narrow.length) params.set('narrow', JSON.stringify(narrow));
   for (;;) {
     const { messages, found_oldest } = await zulip<{ messages: Message[]; found_oldest: boolean }>('messages?' + params, credential);
@@ -337,11 +343,68 @@ function fileLinks(content: string) {
     filename: safeAttachmentName(label || '') || 'Вложение' }));
 }
 
+function activityView(message: Message, viewerId?: number) {
+  const counts = new Map<string, { code: string; count: number; selected: boolean }>();
+  for (const reaction of message.reactions ?? []) {
+    if (reaction.reaction_type !== 'unicode_emoji' || !Object.hasOwn(reactionNames, reaction.emoji_code)) continue;
+    const bucket = counts.get(reaction.emoji_code) ?? { code: reaction.emoji_code, count: 0, selected: false };
+    bucket.count++;
+    bucket.selected ||= reaction.user_id === viewerId;
+    counts.set(reaction.emoji_code, bucket);
+  }
+  return { id: message.id, starred: message.flags?.includes('starred') ?? false, reactions: [...counts.values()] };
+}
+
+export async function getMessageActivity(credential: PersonalCredential, ids: number[]) {
+  if (!ids.length) return [];
+  const messages = await subscribedMessages(credential, await messagesById(credential, ids));
+  return messages.filter(message => message.stream_id !== undefined ||
+    directMembers(message)?.some(member => member.id === credential.externalId))
+    .map(message => activityView(message, credential.externalId));
+}
+
+export async function setMessageActivity(credential: PersonalCredential, id: number, selection: unknown, selected: boolean,
+  verifySession: () => Promise<unknown>) {
+  if (selection !== 'starred' && (typeof selection !== 'string' || !Object.hasOwn(reactionNames, selection))) {
+    throw new BadRequestException('Недоступная реакция');
+  }
+  async function current() {
+    const message = await visibleMessage(id, credential);
+    if (message.stream_id === undefined && !directMembers(message)?.some(member => member.id === credential.externalId)) {
+      throw new NotFoundException();
+    }
+    await verifySession();
+    return activityView(message, credential.externalId);
+  }
+  const isSelected = (state: Awaited<ReturnType<typeof current>>) => selection === 'starred' ? state.starred :
+    state.reactions.some(reaction => reaction.code === selection && reaction.selected);
+  const before = await current();
+  if (isSelected(before) === selected) return before;
+  if (selection === 'starred') {
+    await zulip('messages/flags', credential, { method: 'POST',
+      body: new URLSearchParams({ messages: JSON.stringify([id]), op: selected ? 'add' : 'remove', flag: 'starred' }) });
+  } else {
+    const code = selection as ReactionCode;
+    const params = new URLSearchParams({ emoji_name: reactionNames[code], emoji_code: code, reaction_type: 'unicode_emoji' });
+    const path = `messages/${id}/reactions`;
+    try {
+      await zulip(selected ? path : `${path}?${params}`, credential,
+        selected ? { method: 'POST', body: params } : { method: 'DELETE' });
+    } catch (error) {
+      if (!(error instanceof BadRequestException)) throw error;
+      const state = await current();
+      if (isSelected(state) === selected) return state;
+      throw error;
+    }
+  }
+  return current();
+}
+
 export function messageView(message: Message, viewerId?: number) {
   const members = directMembers(message);
   const files = fileLinks(message.content);
   return {
-    id: message.id, sender_id: message.sender_id, sender: message.sender_full_name,
+    ...activityView(message, viewerId), sender_id: message.sender_id, sender: message.sender_full_name,
     is_own: viewerId !== undefined && message.sender_id === viewerId,
     timestamp: typeof message.timestamp === 'number' && Number.isSafeInteger(message.timestamp) ? message.timestamp : null,
     channel_id: message.stream_id ?? null,

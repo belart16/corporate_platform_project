@@ -1,9 +1,11 @@
 import { once } from 'node:events';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { currentUser } from '../auth/session.js';
-import { history, individual, messageView, queue, recoveryPage, subscribedMessages, zulip, type Message } from '../integrations/zulip/client.js';
+import { getMessageActivity, history, individual, messageView, queue, recoveryPage, subscribedMessages, zulip,
+  type Message } from '../integrations/zulip/client.js';
 
-type QueueEvent = { id: number; type: string; op?: string; flag?: string; flags?: string[]; message?: Message };
+type QueueEvent = { id: number; type: string; op?: string; flag?: string; flags?: string[]; message?: Message;
+  message_id?: number; messages?: number[] };
 
 export async function chatEvents(request: IncomingMessage, response: ServerResponse, after?: string) {
   const credential = await individual((await currentUser(request)).id);
@@ -81,6 +83,17 @@ export async function chatEvents(request: IncomingMessage, response: ServerRespo
       }
       if (events.some(event => event.type === 'update_message_flags' && event.flag === 'read')) {
         response.write('event: unread-changed\ndata: {}\n\n');
+      }
+      const stars = new Set(events.flatMap(event => event.type === 'update_message_flags' && event.flag === 'starred' ? event.messages ?? [] : []));
+      const ids = [...new Set([...stars, ...events.flatMap(event => event.type === 'reaction' && event.message_id !== undefined ? [event.message_id] : [])])];
+      for (let offset = 0; offset < ids.length; offset += 100) {
+        const items = await getMessageActivity(credential, ids.slice(offset, offset + 100));
+        await currentUser(request);
+        signal.throwIfAborted();
+        if (items.length) {
+          const frame = `event: message-activity\ndata: ${JSON.stringify({ items, stars: items.some(item => stars.has(item.id)) })}\n\n`;
+          if (!response.write(frame)) await once(response, 'drain', { signal });
+        }
       }
       active.last_event_id = events.at(-1)?.id ?? active.last_event_id;
       response.write(': heartbeat\n\n');

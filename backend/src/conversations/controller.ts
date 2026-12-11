@@ -9,8 +9,8 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { currentUser, requireTechnician } from '../auth/session.js';
 import { db, transaction } from '../db.js';
 import { chatAttachmentLimit, downloadChatFile, fields, numberId, text, uuid } from '../http.js';
-import { addReadFlag, chatUnread, directRecipients, fileFor, history, individual, messageView, readChatMessages,
-  recentChats, requireSubscription, subscriptions, visibleMessage, zulip } from '../integrations/zulip/client.js';
+import { addReadFlag, chatUnread, directRecipients, fileFor, getMessageActivity, history, individual, messageView, readChatMessages,
+  recentChats, requireSubscription, setMessageActivity, subscriptions, visibleMessage, zulip } from '../integrations/zulip/client.js';
 import { sendMessage } from './send.js';
 import { chatAttachmentCount, ChatUploadGuard, uploadPayload, type ChatAttachment } from './attachment.js';
 import { chatAttachmentStorage } from './attachment-storage.js';
@@ -151,19 +151,39 @@ export class ConversationsController {
 
   @Get('messages')
   async history(@Req() request: IncomingMessage, @Query('q') search?: string, @Query('conversation') conversation?: string,
-    @Query('before') before?: string, @Query('around') around?: string, @Query('unread') unread?: string) {
+    @Query('before') before?: string, @Query('around') around?: string, @Query('unread') unread?: string,
+    @Query('starred') starred?: string) {
     const user = await currentUser(request);
     const credential = await individual(user.id);
     const position = historyPosition(before, around);
-    if ((unread !== undefined && unread !== 'true') || (position.around !== undefined && conversation === undefined)) {
+    if ((unread !== undefined && unread !== 'true') || (starred !== undefined && starred !== 'true') ||
+        (position.around !== undefined && conversation === undefined)) {
       throw new BadRequestException('Неверные параметры истории');
     }
     const recipients = conversation === undefined ? undefined : await directRecipients(numberId(conversation), credential);
     const messages = await history(credential, { search: search ? text(search, 100) : undefined, recipients, ...position,
-      unread: unread === 'true' });
+      unread: unread === 'true', starred: starred === 'true' });
     if (position.around !== undefined && !messages.some(message => message.id === position.around)) throw new NotFoundException();
     await currentUser(request);
     return messages.map(message => messageView(message, credential.externalId));
+  }
+
+  @Get('chat/message-activity')
+  async activity(@Req() request: IncomingMessage, @Query('ids') query: unknown) {
+    const credential = await individual((await currentUser(request)).id);
+    const ids = text(query, 1_700).split(',').map(numberId);
+    if (ids.length > 100) throw new BadRequestException('Допустимо не более 100 сообщений');
+    const items = await getMessageActivity(credential, [...new Set(ids)]);
+    await currentUser(request);
+    return items;
+  }
+
+  @Post('messages/:id/activity')
+  async updateActivity(@Req() request: IncomingMessage, @Param('id') rawId: string, @Body() input: unknown) {
+    const credential = await individual((await currentUser(request)).id);
+    const { selection, selected } = fields(input, ['selection', 'selected']);
+    if (typeof selected !== 'boolean') throw new BadRequestException('Укажите состояние отметки или реакции');
+    return setMessageActivity(credential, numberId(rawId), selection, selected, () => currentUser(request));
   }
 
   @Get('messages/:id')

@@ -296,6 +296,17 @@
         }
       }
     },
+    "/api/v1/chat/message-activity": {
+      "get": {
+        "summary": "Обновить реакции и свои отметки загруженных сообщений",
+        "parameters": [{"name": "ids", "in": "query", "required": true, "description": "До 100 идентификаторов через запятую", "schema": {"type": "string"}}],
+        "responses": {
+          "200": {"description": "Состояние только доступных сообщений", "content": {"application/json": {"schema": {"type": "array", "items": {"$ref": "#/components/schemas/MessageActivity"}}}}},
+          "400": {"description": "Неверные идентификаторы"},
+          "401": {"description": "Требуется активная сессия"}
+        }
+      }
+    },
     "/api/v1/chat/unread": {
       "get": {
         "summary": "Непрочитанные входящие по личным и групповым беседам и темам доступных каналов",
@@ -533,6 +544,7 @@
             "description": "Идентификатор доступного сообщения личной или групповой беседы"
           },
           {"name": "unread", "in": "query", "schema": {"type": "string", "enum": ["true"]}},
+          {"name": "starred", "in": "query", "description": "Ограничить поиск личным избранным", "schema": {"type": "string", "enum": ["true"]}},
           {"$ref": "#/components/parameters/ChatBefore"},
           {"$ref": "#/components/parameters/ChatAround"}
         ],
@@ -768,6 +780,22 @@
         }
       }
     },
+    "/api/v1/messages/{id}/activity": {
+      "post": {
+        "summary": "Установить или убрать личную отметку либо реакцию текущего участника",
+        "parameters": [{"$ref": "#/components/parameters/PlatformOrigin"}, {"name": "id", "in": "path", "required": true, "schema": {"type": "integer", "minimum": 1}}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {
+          "type": "object", "required": ["selection", "selected"], "additionalProperties": false,
+          "properties": {"selection": {"enum": ["starred", "1f44d", "2764", "1f389", "1f440"]}, "selected": {"type": "boolean"}}
+        }}}},
+        "responses": {
+          "201": {"description": "Подтверждённое состояние", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MessageActivity"}}}},
+          "400": {"description": "Действие отклонено"}, "401": {"description": "Требуется активная сессия"},
+          "403": {"description": "Недопустимый источник"}, "404": {"description": "Сообщение или учётная запись недоступны"},
+          "503": {"description": "Zulip временно недоступен"}
+        }
+      }
+    },
     "/api/v1/messages/{id}/read": {
       "post": {
         "summary": "Отметить доступное сообщение прочитанным для текущего сотрудника",
@@ -869,7 +897,7 @@
         ],
         "responses": {
           "200": {
-            "description": "SSE. message содержит сообщение, cursor задаёт начальную позицию, ready завершает сверку, channels-changed требует обновить подписки, unread-changed требует обновить раздел непрочитанных.",
+            "description": "SSE. message содержит сообщение, cursor задаёт начальную позицию, ready завершает сверку, channels-changed требует обновить подписки, unread-changed требует обновить раздел непрочитанных. message-activity содержит items (MessageActivity[]) и stars (логическое значение для личного избранного) и не меняет курсор сообщений.",
             "content": {
               "text/event-stream": {
                 "schema": {
@@ -2707,6 +2735,13 @@
         "department_id": {"type": ["string", "null"], "format": "uuid"}, "created_by": {"type": "string", "format": "uuid"},
         "avatar": {"$ref": "#/components/schemas/RoomAvatar"}, "historyForNewMembers": {"type": "boolean"}
       }},
+      "MessageReaction": {"type": "object", "required": ["code", "count", "selected"], "additionalProperties": false, "properties": {
+        "code": {"enum": ["1f44d", "2764", "1f389", "1f440"]}, "count": {"type": "integer", "minimum": 1}, "selected": {"type": "boolean"}
+      }},
+      "MessageActivity": {"type": "object", "required": ["id", "starred", "reactions"], "additionalProperties": false, "properties": {
+        "id": {"type": "integer", "minimum": 1}, "starred": {"type": "boolean"},
+        "reactions": {"type": "array", "items": {"$ref": "#/components/schemas/MessageReaction"}}
+      }},
       "Message": {
         "type": "object",
         "properties": {
@@ -2725,6 +2760,8 @@
           "timestamp": { "type": ["integer", "null"], "description": "Время отправки в Zulip, в секундах Unix." },
           "channel_id": {"type": ["integer", "null"], "minimum": 1},
           "unread": {"type": "boolean"},
+          "starred": {"type": "boolean"},
+          "reactions": {"type": "array", "items": {"$ref": "#/components/schemas/MessageReaction"}},
           "topic": {
             "type": "string"
           },
@@ -2758,6 +2795,8 @@
           "timestamp",
           "channel_id",
           "unread",
+          "starred",
+          "reactions",
           "topic",
           "content",
           "files",

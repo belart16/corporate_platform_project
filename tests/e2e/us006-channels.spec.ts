@@ -170,9 +170,13 @@ test('US-006 управление закрытым каналом, темы и �
     await expect(bPage.getByText(personalText, { exact: true })).toBeVisible();
     await expect(draft).toHaveValue('Черновик для личной беседы');
     const topicHeight = (await topicButton.boundingBox())!.height;
+    await bPage.bringToFront();
+    const topicRead = bPage.waitForResponse(response => response.url().endsWith('/api/v1/chat/read') &&
+      response.request().method() === 'POST');
     await topicButton.click();
     await expect(bPage.getByText(message, { exact: true })).toBeVisible();
-    await expect(topicButton).toHaveAccessibleDescription('');
+    expect((await topicRead).ok()).toBe(true);
+    await expect(topicButton).toHaveAccessibleDescription('', { timeout: 15_000 });
     expect((await topicButton.boundingBox())!.height).toBe(topicHeight);
     await bPage.setViewportSize({ width: 390, height: 844 });
     const back = bPage.getByRole('button', { name: 'Назад к списку чатов', exact: true });
@@ -224,6 +228,7 @@ test('US-006 управление закрытым каналом, темы и �
       expect((await c.api.get(path)).status()).toBe(404);
       await expect(bPage.locator(`a[href="${path}"]`)).toContainText(data.filenames[index]);
     }
+    expect((await b.api.post(detail + '/activity', { data: { selection: 'starred', selected: true } })).status()).toBe(201);
 
     const search = bPage.getByRole('searchbox', { name: 'Поиск по сообщениям' });
     await search.fill(data.content);
@@ -264,6 +269,10 @@ test('US-006 управление закрытым каналом, темы и �
       for (const path of [channelPath + '/topics', channelPath + '/messages', detail, ...fileLinks]) {
         expect((await observer.api.get(path)).status()).toBe(404);
       }
+      expect((await observer.api.post(detail + '/activity', { data: { selection: '1f44d', selected: true } })).status()).toBe(404);
+      expect(await (await observer.api.get('/api/v1/chat/message-activity?ids=' + fileMessage)).json()).toEqual([]);
+      const saved = await observer.api.get('/api/v1/messages?' + new URLSearchParams({ starred: 'true', q: data.content }));
+      expect(await saved.json()).toEqual([]);
       expect((await observer.api.post('/api/v1/messages', { data: { channelId: id, topic, content: 'Проверка отказа' } })).status()).toBe(404);
       expect((await observer.api.post(upload, { headers, multipart: batch() })).status()).toBe(404);
       expect(await (await observer.api.get('/api/v1/messages?q=' + suffix)).json()).toEqual([]);

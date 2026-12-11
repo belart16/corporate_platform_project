@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 
 export type Conversation = { key: string; participants: string[]; other_participants: string[] };
-export type Message = { id: number; sender_id: number; sender: string; content: string; topic: string; channel_id: number | null;
+export type MessageActivity = { id: number; starred: boolean; reactions: { code: string; count: number; selected: boolean }[] };
+export type Message = MessageActivity & { sender_id: number; sender: string; content: string; topic: string; channel_id: number | null;
   is_own: boolean; timestamp: number | null; unread: boolean; files: number[];
   file_names?: string[]; conversation: Conversation | null };
 export type Request = <T>(path: string, method?: string, data?: unknown, key?: string) => Promise<T>;

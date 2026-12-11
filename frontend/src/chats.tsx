@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ChangeEvent } from 'react';
 import { CreateRoom, CreateTopic, RoomDetails, type RoomDraft, type RoomManagement, type RoomPerson } from './channel-management';
-import { dayLabel, merge, messageDate, messageUrl, timeLabel, useMessagePage, type Message, type Request } from './chat-history';
+import { dayLabel, merge, messageDate, messageUrl, timeLabel, useMessagePage, type Message, type MessageActivity, type Request } from './chat-history';
 import { ChannelEntry, DirectEntry, RoomAvatar, chatKey, conversationTitle, isGroup, pinKey, topicKey,
   type Channel, type ChatTarget, type Contact, type DirectChat, type TopicUnread } from './chat-list';
 import { Avatar, Badge, CloseButton, Dialog, Feedback, Icon, SearchField } from './ui';
@@ -42,10 +42,10 @@ function messageRequest(content: string, target: object, prior: PendingMessage |
 
 type SearchPosition = { id: number; top: number };
 
-function ChatMessages({ messages, channels, focus, open, read, page, returnPosition, children }: { messages: Message[];
+function ChatMessages({ messages, channels, focus, open, read, page, returnPosition, activity, children }: { messages: Message[];
   channels: Channel[]; focus?: number; open?: (message: Message, top: number) => void;
   read?: (ids: number[]) => void; page?: ReturnType<typeof useMessagePage>;
-  returnPosition?: SearchPosition; children?: React.ReactNode }) {
+  returnPosition?: SearchPosition; activity?: ActivityActions; children?: React.ReactNode }) {
   const list = useRef<HTMLDivElement>(null);
   const focused = useRef<HTMLDivElement>(null);
   const nearEnd = useRef(true);
@@ -77,11 +77,13 @@ function ChatMessages({ messages, channels, focus, open, read, page, returnPosit
   }, [focus, hasFocus]);
   useLayoutEffect(() => {
     const pane = list.current;
-    if (!pane || !returnPosition || restored.current || !messages.length) return;
+    if (!pane || !returnPosition || restored.current) return;
+    const result = pane.querySelector<HTMLButtonElement>(`[data-message-id="${returnPosition.id}"] [data-open-message]`);
+    if (!result) return;
     restored.current = true;
     pane.scrollTop = returnPosition.top;
-    pane.querySelector<HTMLButtonElement>(`[data-message-id="${returnPosition.id}"] button`)?.focus({ preventScroll: true });
-  }, [returnPosition, messages.length]);
+    result.focus({ preventScroll: true });
+  }, [returnPosition, messages]);
   useEffect(() => {
     const pane = list.current;
     if (!pane || !read) return;
@@ -152,8 +154,11 @@ function ChatMessages({ messages, channels, focus, open, read, page, returnPosit
             {message.files.map(file => <a key={file} href={`${api}/messages/${message.id}/files/${file}`}>
               {message.file_names?.[file - 1] ?? `Скачать вложение ${file}`}
             </a>)}
-            {date && <time className="message-time" dateTime={date.toISOString()}>{timeLabel.format(date)}</time>}
-            {open && <div className="actions"><button className="secondary" type="button"
+            <div className="message-meta-row">
+              {activity && <MessageActions message={message} activity={activity} />}
+              {date && <time className="message-time" dateTime={date.toISOString()}>{timeLabel.format(date)}</time>}
+            </div>
+            {open && <div className="actions"><button className="secondary" type="button" data-open-message=""
               onClick={() => open(message, list.current?.scrollTop ?? 0)}>Открыть сообщение</button></div>}
           </div>
         </div>
@@ -358,9 +363,10 @@ function accessDenied(error: unknown) {
 
 type Menu = { item: Channel | DirectChat; trigger: HTMLElement; point?: {x: number; y: number}; toggle?: boolean };
 
-type ChatAction = {label: string; run: () => void; danger?: boolean};
+type ChatAction = {label: string; run: () => void; danger?: boolean; checked?: boolean; symbol?: string };
 
-function ChatMenu({menu, actions, close}: {menu: Menu; actions: ChatAction[]; close: () => void}) {
+function ChatMenu({menu, actions, close, label = 'Действия чата'}: {menu: Omit<Menu, 'item'>; actions: ChatAction[];
+  close: () => void; label?: string}) {
   const popup = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const element = popup.current;
@@ -379,7 +385,7 @@ function ChatMenu({menu, actions, close}: {menu: Menu; actions: ChatAction[]; cl
     document.addEventListener('pointerdown', outside);
     return () => document.removeEventListener('pointerdown', outside);
   }, [menu, close]);
-  return <div className="chat-action-menu" ref={popup} role="menu" aria-label="Действия чата" onKeyDown={event => {
+  return <div className="chat-action-menu" ref={popup} role="menu" aria-label={label} onKeyDown={event => {
     if (event.key === 'Escape' || event.key === 'Tab') { close(); return; }
     const buttons = Array.from(event.currentTarget.querySelectorAll('button'));
     const active = buttons.findIndex(button => button === document.activeElement);
@@ -387,9 +393,71 @@ function ChatMenu({menu, actions, close}: {menu: Menu; actions: ChatAction[]; cl
       event.key === 'ArrowDown' ? (active + 1) % buttons.length : event.key === 'ArrowUp' ? (active + buttons.length - 1) % buttons.length : -1;
     if (next !== -1) { event.preventDefault(); buttons[next]?.focus(); }
   }}>
-    {actions.map(action => <button key={action.label} role="menuitem" type="button" className={action.danger ? 'secondary danger' : 'secondary'} onClick={() => {
-      close(); action.run();
-    }}>{action.label}</button>)}
+    {actions.map(action => <button key={action.label} role={action.checked === undefined ? 'menuitem' : 'menuitemcheckbox'}
+      aria-checked={action.checked} type="button" className={action.danger ? 'secondary danger' : 'secondary'} onClick={() => {
+        close(); action.run();
+      }}>{action.symbol && <span aria-hidden="true">{action.symbol}</span>}{action.label}</button>)}
+  </div>;
+}
+
+const reactionPalette = [
+  { code: '1f44d', name: 'Палец вверх', symbol: '👍' }, { code: '2764', name: 'Сердце', symbol: '❤️' },
+  { code: '1f389', name: 'Праздник', symbol: '🎉' }, { code: '1f440', name: 'Смотрю', symbol: '👀' }
+];
+type ActivityActions = { request: Request; fail: (error: unknown) => void; update: (items: MessageActivity[], stars?: boolean) => void };
+
+function MessageActions({ message, activity }: { message: Message; activity: ActivityActions }) {
+  const [menu, setMenu] = useState<Omit<Menu, 'item'>>();
+  const trigger = useRef<HTMLButtonElement>(null);
+  const working = useRef(false);
+  const [busy, setBusy] = useState(false);
+  const [retry, setRetry] = useState<{ selection: string; selected: boolean }>();
+  const close = useCallback(() => {
+    setMenu(undefined);
+    trigger.current?.focus({ preventScroll: true });
+  }, []);
+  async function change(selection: string, selected: boolean) {
+    if (working.current) return;
+    working.current = true;
+    setBusy(true);
+    setRetry(undefined);
+    try {
+      const state = await activity.request<MessageActivity>(`/messages/${message.id}/activity`, 'POST', { selection, selected });
+      activity.update([state], selection === 'starred');
+    } catch (error) {
+      if (accessDenied(error) || (error instanceof Error && 'status' in error && error.status === 401)) activity.fail(error);
+      else setRetry({ selection, selected });
+    } finally { working.current = false; setBusy(false); }
+  }
+  const reactions = message.reactions ?? [];
+  return <div className="message-activity">
+    {reactionPalette.map(({ code, name, symbol }) => {
+      const reaction = reactions.find(item => item.code === code);
+      return reaction && <span key={code} className="message-reaction" data-selected={reaction.selected || undefined}>
+        <span aria-hidden="true">{symbol} {reaction.count}</span>
+        <span className="sr-only">{name}, {reaction.count}{reaction.selected ? ', ваша реакция' : ''}</span>
+      </span>;
+    })}
+    {message.starred && <span className="message-starred"><Icon name="star" /><span className="sr-only">В избранном</span></span>}
+    <button ref={trigger} className="secondary icon-button quiet-action message-activity-button" type="button"
+      aria-label="Действия с сообщением" aria-haspopup="menu" aria-expanded={Boolean(menu)} aria-disabled={busy || undefined}
+      onClick={event => {
+        if (working.current) return;
+        if (menu) close(); else setMenu({ trigger: event.currentTarget, toggle: true });
+      }}><Icon name="more" /></button>
+    {busy && <span className="meta" role="status">Сохраняем…</span>}
+    {retry && <div className="message-activity-error"><span role="alert">Не удалось сохранить действие.</span>
+      <button className="secondary" type="button" onClick={() => {
+        trigger.current?.focus({ preventScroll: true });
+        void change(retry.selection, retry.selected);
+      }}>Повторить</button></div>}
+    {menu && <ChatMenu menu={menu} close={close} label="Действия с сообщением" actions={[
+      ...reactionPalette.map(({ code, name, symbol }) => {
+        const checked = reactions.some(item => item.code === code && item.selected);
+        return { label: name, symbol, checked, run: () => void change(code, !checked) };
+      }),
+      { label: message.starred ? 'Убрать из избранного' : 'В избранное', run: () => void change('starred', !message.starred) }
+    ]} />}
   </div>;
 }
 
@@ -425,6 +493,21 @@ export function Chats({ people, userId, directRecipient, request, fail, clearErr
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchPosition, setSearchPosition] = useState<SearchPosition>();
   const [search, setSearch] = useState('');
+  const [starredView, setStarredView] = useState(false);
+  const [starredRefresh, setStarredRefresh] = useState(0);
+  const [activities, setActivities] = useState(new Map<number, MessageActivity>());
+  const loadedActivityIds = useRef<number[]>([]);
+  const restoreActivityIds = useRef<number[]>([]);
+  const updateActivity = useCallback((items: MessageActivity[], stars = false) => {
+    if (stars) setStarredRefresh(value => value + 1);
+    if (!items.length) return;
+    const loaded = new Set(loadedActivityIds.current);
+    setActivities(current => {
+      const next = new Map([...current].filter(([id]) => loaded.has(id)));
+      for (const item of items) next.set(item.id, item);
+      return next;
+    });
+  }, []);
   const [refresh, setRefresh] = useState(0);
   const [searchRefresh, setSearchRefresh] = useState(0);
   const [unreadRefresh, setUnreadRefresh] = useState(0);
@@ -452,8 +535,9 @@ export function Chats({ people, userId, directRecipient, request, fail, clearErr
     request, fail, refresh, 0, offline);
   const channelPage = useMessagePage(channel && channel.member !== false && topic !== undefined ? messageUrl('/channels/' + channel.id + '/messages', { topic, around: focus }) : undefined,
     request, fail, refresh, access, offline);
-  const resultPage = useMessagePage(searchOpen || searchPosition ? messageUrl('/messages', { q: search }) : undefined,
-    request, fail, searchRefresh, access, offline);
+  const resultPage = useMessagePage(searchOpen || searchPosition ? messageUrl('/messages', {
+    q: search || undefined, starred: starredView ? 'true' : undefined
+  }) : undefined, request, fail, searchRefresh + (starredView ? starredRefresh : 0), access, offline);
 
   useEffect(() => {
     if (!directRecipient) return;
@@ -529,6 +613,7 @@ export function Chats({ people, userId, directRecipient, request, fail, clearErr
       setChannelsChecked(false);
       setCatalog(items => items.filter(message => message.channel_id === null));
       setIncoming(items => items.filter(message => message.channel_id === null));
+      setActivities(new Map());
       setUnread(undefined);
       setAccess(value => value + 1);
     };
@@ -552,6 +637,7 @@ export function Chats({ people, userId, directRecipient, request, fail, clearErr
     let events: EventSource | undefined;
     let cursor = '';
     const reconnecting = () => {
+      if (loadedActivityIds.current.length) restoreActivityIds.current = loadedActivityIds.current;
       clearChannels();
       setConnection('reconnecting');
     };
@@ -569,7 +655,17 @@ export function Chats({ people, userId, directRecipient, request, fail, clearErr
       events.addEventListener('ready', () => {
         if (!catalogRequested) refreshCatalog();
         setConnection('ready');
-        if (readyOnce) setRefresh(value => value + 1);
+        if (readyOnce) {
+          setRefresh(value => value + 1);
+          setStarredRefresh(value => value + 1);
+          const ids = [...new Set([...restoreActivityIds.current, ...loadedActivityIds.current])];
+          restoreActivityIds.current = [];
+          const batches: string[] = [];
+          for (let offset = 0; offset < ids.length; offset += 100) batches.push(ids.slice(offset, offset + 100).join(','));
+          void Promise.all(batches.map(batch => request<MessageActivity[]>(messageUrl('/chat/message-activity', { ids: batch }))))
+            .then(items => { if (active) updateActivity(items.flat()); })
+            .catch(error => { if (active) fail(error); });
+        }
         readyOnce = true;
         setUnreadRefresh(value => value + 1);
       });
@@ -580,6 +676,10 @@ export function Chats({ people, userId, directRecipient, request, fail, clearErr
         setUnreadRefresh(value => value + 1);
       });
       events.addEventListener('unread-changed', () => setUnreadRefresh(value => value + 1));
+      events.addEventListener('message-activity', event => {
+        const { items, stars } = JSON.parse(event.data) as { items: MessageActivity[]; stars: boolean };
+        updateActivity(items, stars);
+      });
     };
     window.addEventListener('offline', disconnect);
     window.addEventListener('online', connect);
@@ -591,7 +691,7 @@ export function Chats({ people, userId, directRecipient, request, fail, clearErr
       window.removeEventListener('offline', disconnect);
       window.removeEventListener('online', connect);
     };
-  }, [request, fail]);
+  }, [request, fail, updateActivity]);
 
   useEffect(() => {
     if (connection !== 'ready') return;
@@ -661,11 +761,15 @@ export function Chats({ people, userId, directRecipient, request, fail, clearErr
   }
   if (target?.kind === 'direct' && !conversations.has(target.conversation.key)) conversations.set(target.conversation.key, target);
   const isAllowed = (message: Message) => message.channel_id === null || channels.some(item => item.id === message.channel_id);
-  const found = resultPage.items.filter(isAllowed);
+  const withActivity = (message: Message) => activities.has(message.id) ? { ...message, ...activities.get(message.id) } : message;
+  const found = resultPage.items.filter(isAllowed).map(withActivity).filter(message => !starredView || message.starred);
   const history = target?.kind === 'direct' ? direct : channelPage;
-  const messages = target?.kind === 'direct' ? merge(focus ? [] : incoming.filter(message => message.conversation?.key === target.conversation.key), direct.items)
+  const messages = (target?.kind === 'direct' ? merge(focus ? [] : incoming.filter(message => message.conversation?.key === target.conversation.key), direct.items)
     : channel && channel.member !== false && topic !== undefined ? merge(focus ? [] : incoming.filter(message =>
-      message.channel_id === channel.id && (channel.kind === 'group' || topicKey(message.topic) === topicKey(topic))), channelPage.items) : [];
+      message.channel_id === channel.id && (channel.kind === 'group' || topicKey(message.topic) === topicKey(topic))), channelPage.items) : []).map(withActivity);
+  useLayoutEffect(() => {
+    loadedActivityIds.current = [...new Set([...messages, ...resultPage.items].map(message => message.id))];
+  }, [messages, resultPage.items]);
 
   function select(next: ChatTarget) {
     restore.current = false;
@@ -745,7 +849,8 @@ export function Chats({ people, userId, directRecipient, request, fail, clearErr
   ].sort((a, b) => (filter === 'all' ? Number(pins.includes(b.key)) - Number(pins.includes(a.key)) : 0) ||
     (b.latest?.timestamp ?? 0) - (a.latest?.timestamp ?? 0) || (b.latest?.id ?? 0) - (a.latest?.id ?? 0));
 
-  const title = searchOpen ? 'Результаты поиска' : target?.kind === 'direct' ? conversationTitle(target.conversation)
+  const resultTitle = starredView ? 'Избранное' : 'Результаты поиска';
+  const title = searchOpen ? resultTitle : target?.kind === 'direct' ? conversationTitle(target.conversation)
     : channel ? channel.name : target?.kind === 'contact' ? target.person.display_name : undefined;
   const composerTarget = !searchOpen && target && (target.kind !== 'channel' || channel && channel.member !== false && topic !== undefined) ? target : undefined;
   const composerKey = composerTarget && chatKey(composerTarget);
@@ -768,7 +873,19 @@ export function Chats({ people, userId, directRecipient, request, fail, clearErr
     searchNavigation.current++;
     setSearchOpen(false);
     setSearchPosition(undefined);
+    setStarredView(false);
     requestAnimationFrame(() => (target ? threadTitle.current : searchField.current)?.focus({ preventScroll: true }));
+  }
+
+  function showResults(query: string, starred: boolean, trigger?: HTMLElement) {
+    searchNavigation.current++;
+    restore.current = false;
+    setSearchPosition(undefined);
+    setSearch(query);
+    setStarredView(starred);
+    setSearchOpen(true);
+    setSearchRefresh(value => value + 1);
+    showDetail(trigger);
   }
 
   const closeMenu = useCallback(() => {
@@ -819,19 +936,19 @@ export function Chats({ people, userId, directRecipient, request, fail, clearErr
               event.preventDefault();
               if (sending) return;
               const query = String(new FormData(event.currentTarget).get('query') ?? '').trim();
-              if (query) {
-                searchNavigation.current++;
-                restore.current = false;
-                setSearchPosition(undefined);
-                setSearch(query);
-                setSearchOpen(true);
-                setSearchRefresh(value => value + 1);
-                showDetail(searchField.current ?? undefined);
-              }
+              if (query) showResults(query, false, searchField.current ?? undefined);
             }}>
               <SearchField ref={searchField} label="Поиск по сообщениям" name="query" maxLength={100} required
                 placeholder="Поиск в чатах" submit={{ disabled: sending }} />
             </form>
+            <button type="button" className="icon-button secondary" aria-label="Избранное" title="Избранное"
+              aria-pressed={searchOpen && starredView} disabled={sending} onClick={event => {
+                if (searchOpen && starredView) closeSearch();
+                else {
+                  if (searchField.current) searchField.current.value = '';
+                  showResults('', true, event.currentTarget);
+                }
+              }}><Icon name="star" /></button>
             <button className="icon-button secondary" type="button" aria-label="Новый чат" title="Новый чат"
               disabled={sending} onClick={() => {changedRoom(); setCreating(true);}}><Icon name="plus" /></button>
           </div>
@@ -894,7 +1011,7 @@ export function Chats({ people, userId, directRecipient, request, fail, clearErr
         </div>
       </aside>
 
-      <section className="chat-thread" aria-label={searchOpen ? 'Результаты поиска' : channel ?
+      <section className="chat-thread" aria-label={searchOpen ? resultTitle : channel ?
         (channel.kind === 'group' ? 'Группа ' : 'Канал ') + channel.name : 'Переписка'}>
         {title && <header className="thread-head">
           <button className="icon-button secondary chat-back" type="button" aria-label="Назад к списку чатов"
@@ -920,11 +1037,20 @@ export function Chats({ people, userId, directRecipient, request, fail, clearErr
           </button>}
           {!searchOpen && searchPosition && <button className="secondary" type="button" onClick={() => setSearchOpen(true)}>К результатам</button>}
         </header>}
+        {searchOpen && starredView && <form className="chat-favorites-search" onSubmit={event => {
+          event.preventDefault();
+          showResults(String(new FormData(event.currentTarget).get('favorite-query') ?? '').trim(), true);
+        }}><SearchField name="favorite-query" label="Поиск в избранном" maxLength={100} defaultValue={search} submit={{ disabled: false }} /></form>}
         {searchOpen ? <ChatMessages key={'search:' + searchRefresh} messages={found} channels={channels} open={(message, top) => void openMessage(message, top)}
-          returnPosition={searchPosition} page={resultPage}>
-          {!offline && !found.length && <Feedback tone={resultPage.busy ? 'info' : 'empty'}>{resultPage.busy ? 'Загрузка…' : 'Ничего не найдено.'}</Feedback>}
+          returnPosition={searchPosition} page={resultPage} activity={{ request, fail, update: (items, stars) => {
+            if (starredView && stars && items.some(item => !item.starred)) threadTitle.current?.focus({ preventScroll: true });
+            updateActivity(items, stars);
+          } }}>
+          {!offline && !found.length && <Feedback tone={resultPage.busy ? 'info' : 'empty'}>
+            {resultPage.busy ? 'Загрузка…' : starredView && !search ? 'Здесь будут сообщения из избранного.' : 'Ничего не найдено.'}</Feedback>}
         </ChatMessages> : <ChatMessages key={'messages:' + composerKey + ':' + (focus ?? '')} messages={messages} channels={channels}
-          focus={focus} read={readKey && history.loaded ? markVisible : undefined} page={composerTarget && history}>
+          focus={focus} read={readKey && history.loaded ? markVisible : undefined} page={composerTarget && history}
+          activity={{ request, fail, update: updateActivity }}>
           {focus && <button className="secondary" type="button" onClick={() => setFocus(undefined)}>К новым сообщениям</button>}
           {!openThread && <div className="chat-no-target"><Feedback tone="empty">Выберите чат</Feedback></div>}
           {channel?.member === false && <div className="chat-no-target"><Feedback tone="empty">Для переписки требуется членство.</Feedback></div>}
