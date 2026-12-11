@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { parseEnv } from 'node:util';
+import { syntheticLogin } from './synthetic-login';
 
 test('US-018 самостоятельное поручение по праву директора, собственные файлы и отзыв доступа', async ({ browser, baseURL }) => {
   const origin = new URL(baseURL!);
@@ -14,10 +15,9 @@ test('US-018 самостоятельное поручение по праву �
   try {
     const [directorId, employeeId] = await Promise.all(contexts.map(async (context, index) => {
       const [email, key] = accounts[index];
-      const response = await context.request.post('/api/v1/auth/login', { data: {
+      const response = await syntheticLogin(context.request, {
         email: `${email}@example.test`, password: env[`E00_PERSON_${key}_PASSWORD`]
-      } });
-      expect(response.status()).toBe(201);
+      });
       return (await response.json()).id as string;
     }));
     const task = { assigneeId: employeeId, instruction: 'Проверить синтетическую смету', dueAt: new Date(Date.now() + 86_400_000).toISOString() };

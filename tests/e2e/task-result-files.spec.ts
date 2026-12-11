@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { parseEnv } from 'node:util';
+import { syntheticLogin } from './synthetic-login';
 
 test('US-019: результат с файлом сохраняется целиком и скачивается только по правам задачи', async ({ browser, baseURL }) => {
   const site = new URL(baseURL!);
@@ -14,9 +15,9 @@ test('US-019: результат с файлом сохраняется цели
   const [creator, executor, outsider] = contexts;
   try {
     for (const [index, [email, key]] of accounts.entries()) {
-      expect((await contexts[index].request.post('/api/v1/auth/login', { data: {
+      await syntheticLogin(contexts[index].request, {
         email: `${email}@example.test`, password: env[`E00_PERSON_${key}_PASSWORD`]
-      } })).status()).toBe(201);
+      });
     }
     const user = await (await executor.request.get('/api/v1/me')).json();
     const articles = await (await creator.request.get('/api/v1/mail/articles')).json();

@@ -16,6 +16,33 @@ export type Contact = { id: string; display_name: string };
 export type ChatTarget = DirectChat | ChannelChat | { kind: 'contact'; person: Contact };
 export type TopicUnread = { name: string; count: number };
 
+export function useLegacyTopicSearch(enabled: boolean, channelIds: string, generation: string, request: Request) {
+  const [snapshot, setSnapshot] = useState<{ key: string; names: Map<number, string[]>; incomplete: boolean }>();
+  const key = `${generation}:${channelIds}`;
+  useEffect(() => {
+    if (!enabled || !channelIds) return;
+    let active = true;
+    async function load() {
+      const ids = channelIds.split(',').map(Number);
+      const names = new Map<number, string[]>();
+      let incomplete = false;
+      for (let offset = 0; active && offset < ids.length; offset += 3) {
+        const batch = ids.slice(offset, offset + 3);
+        const pages = await Promise.allSettled(batch.map(id => request<string[]>(`/channels/${id}/topics`)));
+        pages.forEach((page, index) => {
+          if (page.status === 'fulfilled') names.set(batch[index], page.value);
+          else if (page.reason?.status !== 403 && page.reason?.status !== 404) incomplete = true;
+        });
+      }
+      if (active) setSnapshot({ key, names, incomplete });
+    }
+    void load();
+    return () => { active = false; };
+  }, [enabled, channelIds, key, request]);
+  const current = enabled && snapshot?.key === key ? snapshot : undefined;
+  return { names: current?.names, incomplete: current?.incomplete, loading: enabled && Boolean(channelIds) && !current };
+}
+
 export function conversationTitle(conversation: Conversation) {
   return conversation.other_participants.join(', ') || 'Избранное';
 }
@@ -113,14 +140,15 @@ export function ChannelEntry({ channel, expanded, active, latest, unread, pinned
 }) {
   const [topics, setTopics] = useState<string[]>();
   const expandable = channel.kind !== 'group' && (channel.member !== false || channel.partial);
+  const supplied = available !== undefined;
   useEffect(() => {
-    if (!expanded || !expandable || channel.independentTopics) return;
+    if (!expanded || !expandable || supplied) return;
     let current = true;
     void request<string[]>(`/channels/${channel.id}/topics`)
       .then(items => { if (current) setTopics(items); })
       .catch(error => { if (current) fail(error); });
     return () => { current = false; };
-  }, [channel.id, channel.independentTopics, expanded, expandable, latest?.id, request, fail, revision]);
+  }, [channel.id, expanded, expandable, supplied, latest?.id, request, fail, revision]);
   const choices = available?.map(item => item.name) ?? topics;
   const ordered = choices?.slice().sort((left, right) => Number(topicPinned(right)) - Number(topicPinned(left)));
   const listId = 'channel-topics-' + channel.id;

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ChangeEvent } from 'react';
 import { CreateRoom, CreateTopic, RoomDetails, type RoomDraft, type RoomManagement, type RoomPerson } from './channel-management';
 import { dayLabel, merge, messageDate, messageUrl, timeLabel, useMessagePage, type Message, type MessageActivity, type Request } from './chat-history';
-import { ChannelEntry, DirectEntry, RoomAvatar, chatKey, conversationTitle, isGroup, pinKey, roomActivity, topicKey, topicPinKey,
+import { ChannelEntry, DirectEntry, RoomAvatar, chatKey, conversationTitle, isGroup, pinKey, roomActivity, topicKey, topicPinKey, useLegacyTopicSearch,
   type Channel, type ChatTarget, type Contact, type DirectChat, type RoomNotice, type TopicUnread } from './chat-list';
 import { Avatar, Badge, CloseButton, Dialog, Feedback, Icon, SearchField } from './ui';
 import './fjord-chat.css';
@@ -551,6 +551,7 @@ export function Chats({ people, userId, directRecipient, request, fail, clearErr
   const [target, setTarget] = useState<ChatTarget>();
   const [filter, setFilter] = useState<Filter>('all');
   const [listQuery, setListQuery] = useState('');
+  const [collapsedMatches, setCollapsedMatches] = useState<Set<number>>(() => new Set());
   const [loadOldChats, setLoadOldChats] = useState(false);
   const [expanded, setExpanded] = useState<Set<number>>(() => new Set());
   const [detail, setDetail] = useState(false);
@@ -961,16 +962,33 @@ export function Chats({ people, userId, directRecipient, request, fail, clearErr
     }
   }
 
-  const query = topicKey(listQuery.trim().replaceAll('ё', 'е').replaceAll('Ё', 'Е'));
+  const query = topicKey(listQuery.trim()).replaceAll('ё', 'е');
   const matchesTitle = (name: string) => !query || topicKey(name).replaceAll('ё', 'е').includes(query);
+  const searchChannels = Boolean(query && !offline && (filter === 'all' || filter === 'channel'));
+  const legacyIds = channels.filter(room => !room.parentId && room.kind !== 'group' && !room.independentTopics)
+    .map(room => room.id).sort((a, b) => a - b).join(',');
+  const legacyTopics = useLegacyTopicSearch(searchChannels, legacyIds, `${userId}:${access}:${roomsRevision}`, request);
+  const topicsByRoom = new Map<number, Channel[]>();
+  for (const child of channels) if (child.parentId) {
+    const siblings = topicsByRoom.get(child.parentId) ?? [];
+    siblings.push(child);
+    topicsByRoom.set(child.parentId, siblings);
+  }
   const rows = [
     ...(filter === 'channel' ? [] : [...conversations.values()]
       .filter(item => (filter === 'all' || (filter === 'group') === isGroup(item.conversation)) && matchesTitle(conversationTitle(item.conversation)))
       .map(item => ({ kind: 'direct' as const, item, key: pinKey(item), latest: item.latest }))),
     ...rooms.filter(item => !item.parentId).filter(item => filter === 'all' || (filter === 'group' && item.kind === 'group') ||
-      (filter === 'channel' && item.kind !== 'group')).filter(item => matchesTitle(item.name) ||
-      channels.some(child => child.parentId === item.id && matchesTitle(child.name))).map(item =>
-      ({kind: 'channel' as const, item, key: 'channel:' + item.id, latest: item.member === false && !item.partial ? undefined : latestChannel.get(item.id)}))
+      (filter === 'channel' && item.kind !== 'group')).flatMap(item => {
+      const children = topicsByRoom.get(item.id) ?? [];
+      const available = item.independentTopics ? children.map(child => ({ name: child.name, latest: latestChannel.get(child.id), arrival: child.arrival }))
+        : query && item.member !== false && item.kind !== 'group' ? (legacyTopics.names?.get(item.id) ?? []).map(name => ({ name })) : undefined;
+      const matching = query ? available?.filter(topic => matchesTitle(topic.name || 'Общий чат')) : undefined;
+      const reveal = Boolean(matching?.length);
+      if (!reveal && !matchesTitle(item.name)) return [];
+      return [{ kind: 'channel' as const, item, key: 'channel:' + item.id, children, reveal,
+        available: reveal ? matching : available, latest: item.member === false && !item.partial ? undefined : latestChannel.get(item.id) }];
+    })
   ].sort((a, b) => (filter === 'all' ? Number(pins.includes(b.key)) - Number(pins.includes(a.key)) : 0) ||
     (b.kind === 'channel' ? roomActivity(b.item, b.latest) : b.latest?.timestamp ?? 0) -
     (a.kind === 'channel' ? roomActivity(a.item, a.latest) : a.latest?.timestamp ?? 0) || (b.latest?.id ?? 0) - (a.latest?.id ?? 0));
@@ -1128,7 +1146,10 @@ export function Chats({ people, userId, directRecipient, request, fail, clearErr
           <div className="chat-tools-row">
             <div role="search" className="chat-search">
               <SearchField ref={searchField} label="Поиск чатов" name="query" maxLength={100}
-                value={listQuery} onChange={event => setListQuery(event.target.value)} />
+                value={listQuery} onChange={event => {
+                  setListQuery(event.target.value);
+                  setCollapsedMatches(new Set());
+                }} />
             </div>
             <button type="button" className="icon-button secondary" aria-label="Избранное" title="Избранное"
               aria-pressed={searchOpen && starredView} disabled={sending} onClick={event => {
@@ -1155,23 +1176,20 @@ export function Chats({ people, userId, directRecipient, request, fail, clearErr
           <ul className="chat-rows" aria-label="Беседы и каналы">
             {rows.map(row => {
               const pinned = filter === 'all' && pins.includes(row.key);
-              const childForTopic = (name: string) => row.kind === 'channel' ? channels.find(room =>
-                room.parentId === row.item.id && topicKey(room.name) === topicKey(name)) : undefined;
+              const childForTopic = (name: string) => row.kind === 'channel' ? row.children.find(room => topicKey(room.name) === topicKey(name)) : undefined;
               return row.kind === 'direct' ? <DirectEntry key={row.key} item={row.item} pinned={pinned} disabled={sending}
                 menu={(trigger, point) => setMenu({item: row.item, trigger, point})}
                 active={!searchOpen && target?.kind === 'direct' && target.conversation.key === row.item.conversation.key}
                 unread={unread?.direct[row.item.conversation.key] ?? 0} choose={button => show(row.item, button)} />
                 : <ChannelEntry key={row.key} channel={row.item} pinned={pinned} disabled={sending}
-                  expanded={expanded.has(row.item.id) || !matchesTitle(row.item.name)}
+                  expanded={row.reveal ? !collapsedMatches.has(row.item.id) : expanded.has(row.item.id)}
                   menu={(trigger, point) => setMenu({item: row.item, trigger, point})}
                   topicPinned={name => pins.includes(topicPinKey(row.item.id, name, childForTopic(name)?.id))}
                   topicMenu={(name, trigger, point) => setMenu({item: { parent: row.item, topic: name, child: childForTopic(name) }, trigger, point})}
-                  available={row.item.independentTopics ? channels.filter(child => child.parentId === row.item.id &&
-                    (matchesTitle(row.item.name) || matchesTitle(child.name)))
-                    .map(child => ({ name: child.name, latest: latestChannel.get(child.id), arrival: child.arrival })) : undefined}
+                  available={row.available}
                   active={!searchOpen && target?.kind === 'channel' ? parentChannel?.id === row.item.id && channel
                     ? { kind: 'channel', id: row.item.id, topic: channel.name } : target.id === row.item.id ? target : undefined : undefined}
-                  latest={row.latest} unread={row.item.independentTopics ? channels.filter(child => child.parentId === row.item.id).map(child => ({
+                  latest={row.latest} unread={row.item.independentTopics ? row.children.map(child => ({
                     name: child.name, count: unread?.channels.find(item => item.id === child.id)?.topics.reduce((total, item) => total + item.count, 0) ?? 0
                   })) : unread?.channels.find(channel => channel.id === row.item.id)?.topics ?? []}
                   revision={roomsRevision} request={request} fail={fail}
@@ -1179,7 +1197,7 @@ export function Chats({ people, userId, directRecipient, request, fail, clearErr
                     if (sending) return;
                     if (row.item.member === false && !row.item.partial || row.item.kind === 'group') show({kind: 'channel', id: row.item.id,
                       topic: row.item.member === false ? undefined : ''}, trigger);
-                    else setExpanded(current => {
+                    else (row.reveal ? setCollapsedMatches : setExpanded)(current => {
                       const next = new Set(current);
                       if (next.has(row.item.id)) next.delete(row.item.id);
                       else next.add(row.item.id);
@@ -1191,7 +1209,10 @@ export function Chats({ people, userId, directRecipient, request, fail, clearErr
                       { id: row.item.id, trigger: button, name: topicDrafts.current.get(row.item.id) ?? '' });
                     else {
                       const child = childForTopic(value);
-                      if (!row.item.independentTopics || child) show({kind: 'channel', id: child?.id ?? row.item.id, topic: child ? '' : value}, button);
+                      if (!row.item.independentTopics || child) {
+                        setExpanded(current => new Set([...current, row.item.id]));
+                        show({kind: 'channel', id: child?.id ?? row.item.id, topic: child ? '' : value}, button);
+                      }
                     }
                   }} topicForm={newTopic?.id === row.item.id ? <CreateTopic id={newTopic.id} name={newTopic.name} request={request}
                     change={name => { topicDrafts.current.set(newTopic.id, name); setNewTopic({ ...newTopic, name }); }}
@@ -1211,7 +1232,10 @@ export function Chats({ people, userId, directRecipient, request, fail, clearErr
                     }} /> : undefined} />;
             })}
           </ul>
-          {!offline && !loadingRows && !rows.length && <Feedback tone="empty">{query ? 'Чаты не найдены.' : 'Чатов пока нет.'}</Feedback>}
+          {legacyTopics.loading && !rows.length && <Feedback>Поиск по темам…</Feedback>}
+          {legacyTopics.incomplete && <Feedback tone="error">Часть тем временно недоступна.</Feedback>}
+          {!offline && !loadingRows && !legacyTopics.loading && !legacyTopics.incomplete && !rows.length &&
+            <Feedback tone="empty">{query ? 'Чаты не найдены.' : 'Чатов пока нет.'}</Feedback>}
           {!query && filter !== 'channel' && <OlderAtEnd page={feed} />}
         </div>
       </aside>
