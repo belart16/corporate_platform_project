@@ -16,11 +16,15 @@ import { chatAttachmentCount, ChatUploadGuard, uploadPayload, type ChatAttachmen
 import { chatAttachmentStorage } from './attachment-storage.js';
 import { chatEvents } from './events.js';
 import { canStartDirectContact, contactDirectory } from '../staff/directory.js';
-import { channelMetadata, topicName } from './channel-management.js';
+import { availableTopics, channelMetadata, createIndependentTopic, independentTopics, invitationNotices, resolveChannelTopic,
+  topicName } from './channel-management.js';
 
-function historyPosition(before: unknown, around: unknown) {
-  if (before !== undefined && around !== undefined) throw new BadRequestException('Укажите одну позицию в истории');
-  return { before: before === undefined ? undefined : numberId(before), around: around === undefined ? undefined : numberId(around) };
+function historyPosition(before: unknown, around: unknown, after: unknown) {
+  if ([before, around, after].filter(value => value !== undefined).length > 1) {
+    throw new BadRequestException('Укажите одну позицию в истории');
+  }
+  return { before: before === undefined ? undefined : numberId(before), around: around === undefined ? undefined : numberId(around),
+    after: after === undefined ? undefined : numberId(after) };
 }
 
 @Controller('api/v1')
@@ -34,10 +38,25 @@ export class ConversationsController {
   async channels(@Req() request: IncomingMessage) {
     const user = await currentUser(request);
     const channels = await subscriptions(await individual(user.id));
-    const metadata = await channelMetadata(user.id, channels.map(channel => channel.stream_id));
+    const ids = channels.map(channel => channel.stream_id);
+    const [metadata, notices] = await Promise.all([channelMetadata(user.id, ids), invitationNotices(ids, user.id, true)]);
+    const arrivals = new Map<number, (typeof notices)[number]>();
+    for (const notice of notices) if (!arrivals.has(notice.channelId)) arrivals.set(notice.channelId, notice);
     await currentUser(request);
     return channels.map(({ stream_id, name, invite_only }) => ({ id: stream_id, name, private: invite_only,
-      managed: metadata.has(stream_id), ...metadata.get(stream_id) }));
+      managed: metadata.has(stream_id), ...metadata.get(stream_id), arrival: arrivals.get(stream_id) }));
+  }
+
+  @Get('channels/:id/notices')
+  async notices(@Req() request: IncomingMessage, @Param('id') rawId: string) {
+    const user = await currentUser(request);
+    const id = numberId(rawId);
+    const credential = await individual(user.id);
+    await requireSubscription(credential, id);
+    const result = await invitationNotices([id], user.id);
+    await requireSubscription(credential, id);
+    await currentUser(request);
+    return result.reverse();
   }
 
   @Get('chat/direct/:id')
@@ -62,8 +81,8 @@ export class ConversationsController {
     }
     const credential = await individual(user.id);
     const recipients = anchor === undefined ? undefined : await directRecipients(numberId(anchor), credential);
-    const channel = channelId === undefined ? undefined : { id: numberId(channelId),
-      topic: topic === undefined || topic === '' ? topic : text(topic, 60).trim() };
+    const channel = channelId === undefined ? undefined : await resolveChannelTopic(numberId(channelId),
+      topic === undefined || topic === '' ? topic : text(topic, 60).trim(), credential);
     if (channel) await requireSubscription(credential, channel.id);
     let before: number | undefined;
     for (;;) {
@@ -104,6 +123,13 @@ export class ConversationsController {
   async topics(@Req() request: IncomingMessage, @Param('id') rawId: string) {
     const id = numberId(rawId);
     const credential = await individual((await currentUser(request)).id);
+    if (await independentTopics(id)) {
+      const current = (await subscriptions(credential)).map(item => item.stream_id);
+      const topics = await availableTopics(id, current);
+      if (!current.includes(id) && !topics.length) throw new NotFoundException();
+      await currentUser(request);
+      return topics.map(topic => topic.name);
+    }
     await requireSubscription(credential, id);
     const { topics } = await zulip<{ topics: { name: string }[] }>(`users/me/${id}/topics?allow_empty_topic_name=true`, credential);
     const { rows } = await db.query<{ name: string }>(
@@ -123,6 +149,7 @@ export class ConversationsController {
     const name = topicName(fields(input, ['name']).name);
     const credential = await individual(user.id);
     await requireSubscription(credential, id);
+    if (await independentTopics(id)) return createIndependentTopic(request, id, name);
     const { stream } = await zulip<{ stream: { topics_policy?: string; is_archived?: boolean } }>(`streams/${id}`, credential);
     if (stream.is_archived || stream.topics_policy === 'empty_topic_only') throw new NotFoundException();
     const { topics } = await zulip<{ topics: { name: string }[] }>(`users/me/${id}/topics?allow_empty_topic_name=true`, credential);
@@ -137,13 +164,13 @@ export class ConversationsController {
 
   @Get('channels/:id/messages')
   async channelHistory(@Req() request: IncomingMessage, @Param('id') rawId: string, @Query('topic') name?: string,
-    @Query('before') before?: string, @Query('around') around?: string) {
-    const id = numberId(rawId);
+    @Query('before') before?: string, @Query('around') around?: string, @Query('after') after?: string) {
     const credential = await individual((await currentUser(request)).id);
-    await requireSubscription(credential, id);
     const topic = name === undefined || name === '' ? name : text(name, 60).trim();
-    const position = historyPosition(before, around);
-    const messages = await history(credential, { channel: { id, topic }, ...position });
+    const channel = await resolveChannelTopic(numberId(rawId), topic, credential);
+    await requireSubscription(credential, channel.id);
+    const position = historyPosition(before, around, after);
+    const messages = await history(credential, { channel, ...position });
     if (position.around !== undefined && !messages.some(message => message.id === position.around)) throw new NotFoundException();
     await currentUser(request);
     return messages.map(message => messageView(message, credential.externalId));
@@ -152,10 +179,10 @@ export class ConversationsController {
   @Get('messages')
   async history(@Req() request: IncomingMessage, @Query('q') search?: string, @Query('conversation') conversation?: string,
     @Query('before') before?: string, @Query('around') around?: string, @Query('unread') unread?: string,
-    @Query('starred') starred?: string) {
+    @Query('starred') starred?: string, @Query('after') after?: string) {
     const user = await currentUser(request);
     const credential = await individual(user.id);
-    const position = historyPosition(before, around);
+    const position = historyPosition(before, around, after);
     if ((unread !== undefined && unread !== 'true') || (starred !== undefined && starred !== 'true') ||
         (position.around !== undefined && conversation === undefined)) {
       throw new BadRequestException('Неверные параметры истории');
@@ -239,8 +266,8 @@ export class ConversationsController {
     const requestKey = key === undefined ? undefined : uuid(key);
     const credential = await individual(user.id);
     if (body.channelId !== undefined) {
-      const channelId = numberId(body.channelId);
-      const topic = body.topic === '' ? '' : text(body.topic, 60).trim();
+      const requestedTopic = body.topic === '' ? '' : text(body.topic, 60).trim();
+      const { id: channelId, topic = '' } = await resolveChannelTopic(numberId(body.channelId), requestedTopic, credential);
       const authorize = async () => {
         await requireSubscription(credential, channelId);
         await currentUser(request);

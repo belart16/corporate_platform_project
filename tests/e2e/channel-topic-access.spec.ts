@@ -1,0 +1,91 @@
+import { expect, test } from '@playwright/test';
+import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { parseEnv } from 'node:util';
+
+test('US-006 отдельное членство в теме, приглашение и отзыв наследуемого участия', async ({ browser, baseURL }) => {
+  const origin = new URL(baseURL!).origin;
+  test.skip(!['localhost', '127.0.0.1'].includes(new URL(origin).hostname), 'Требуется синтетический контур.');
+  const env = parseEnv(readFileSync('.env.integration', 'utf8'));
+  const accounts = [['director', 'DIRECTOR'], ['person-b', 'B'], ['person-c', 'C'], ['technician', 'TECH']];
+  const contexts = await Promise.all(accounts.map(() => browser.newContext({ baseURL: origin, extraHTTPHeaders: { Origin: origin } })));
+  const [director, participant, outsider, tech] = contexts.map(context => context.request);
+  const request = '/api/v1';
+  try {
+    const [, participantId] = await Promise.all(accounts.map(async ([name, key], index) => {
+      const login = await contexts[index].request.post(request + '/auth/login', { data: { email: `${name}@example.test`,
+        password: env[`E00_PERSON_${key}_PASSWORD`] } });
+      expect(login.status()).toBe(201);
+      return (await login.json()).id as string;
+    }));
+    const suffix = randomUUID().slice(0, 8);
+    const name = 'Закупки ' + suffix;
+    const firstTopic = 'Договоры';
+    const secondTopic = 'Сметы';
+    const department = await tech.post(request + '/admin/departments', { data: { name } });
+    expect(department.status()).toBe(201);
+    const room = await director.post(request + '/channel-management', { data: {
+      name, firstTopic, topicAccess: 'independent', departmentId: (await department.json()).id, historyForNewMembers: true
+    } });
+    expect(room.status(), await room.text()).toBe(201);
+    const { id: parent, topicId: first } = await room.json();
+    const path = `/api/v1/channels/${parent}`;
+    const created = await director.post(path + '/topics', { data: { name: secondTopic } });
+    expect(created.status()).toBe(201);
+    const { id: second } = await created.json();
+    const send = async (id: number, content: string) => {
+      const response = await director.post(request + '/messages', { data: { channelId: id, topic: '', content } });
+      expect(response.status()).toBe(201);
+      return (await response.json()).id;
+    };
+    const visibleId = await send(first, 'Согласование договора ' + suffix);
+    const privateText = 'Резерв сметы ' + suffix;
+    const multipart = new FormData();
+    multipart.set('payload', JSON.stringify({ channelId: second, topic: '', content: privateText, filenames: ['budget.txt'] }));
+    multipart.append('file', new Blob(['Synthetic budget attachment']), 'upload');
+    const protectedFile = await director.post(request + '/messages/with-file', {
+      headers: { 'Idempotency-Key': randomUUID() }, multipart
+    });
+    expect(protectedFile.status()).toBe(201);
+    const { id: secret } = await protectedFile.json();
+    const subscriptions = (id: number, subscribed: boolean) => director.post(`${request}/channel-management/${id}/members`,
+      { data: { userId: participantId, subscribed } });
+    expect((await subscriptions(first, true)).status()).toBe(201);
+    expect((await subscriptions(first, true)).status()).toBe(201);
+    expect(await (await participant.get(path + '/topics')).json()).toEqual([firstTopic]);
+    expect((await participant.get(`${request}/messages/${visibleId}`)).status()).toBe(200);
+    expect((await participant.get(`${request}/messages/${secret}`)).status()).toBe(404);
+    expect((await participant.get(`${request}/messages/${secret}/files/1`)).status()).toBe(404);
+    expect(await (await participant.get(`${request}/messages?${new URLSearchParams({ q: privateText })}`)).json()).toEqual([]);
+    expect((await outsider.get(path + '/topics')).status()).toBe(404);
+    expect((await outsider.get(`${request}/channels/${first}/notices`)).status()).toBe(404);
+    expect(await (await participant.get(`${request}/channels/${first}/notices`)).json()).toEqual([
+      expect.objectContaining({ text: 'Директор добавил(а) Исполнитель' })
+    ]);
+
+    const page = await contexts[1].newPage();
+    await page.goto('/');
+    const list = page.getByRole('list', { name: 'Беседы и каналы', exact: true });
+    const channel = list.getByRole('button', { name, exact: true });
+    await expect(list.getByRole('listitem').first()).toContainText(name);
+    await channel.click();
+    await expect(list.getByRole('button', { name: secondTopic, exact: true })).toHaveCount(0);
+    await list.getByRole('button', { name: firstTopic, exact: true }).click();
+    await expect(page.getByText('Директор добавил(а) Исполнитель', { exact: true }).last()).toBeVisible();
+    const update = `${request}/channel-management/${first}/update`;
+    expect((await participant.post(update, { data: { name: 'Чужое имя' } })).status()).toBe(404);
+    expect((await director.post(update, { data: { avatar: 'blue' } })).status()).toBe(400);
+    const newName = 'Поставщики';
+    expect((await director.post(update, { data: { name: newName } })).status()).toBe(201);
+    expect((await subscriptions(parent, true)).status()).toBe(201);
+    expect(await (await participant.get(path + '/topics')).json()).toEqual([newName, secondTopic]);
+    expect(await (await participant.get(`${request}/messages/${secret}/files/1`)).text()).toBe('Synthetic budget attachment');
+    expect((await subscriptions(parent, false)).status()).toBe(201);
+    expect(await (await participant.get(path + '/topics')).json()).toEqual([newName]);
+    expect((await participant.get(`${request}/messages/${visibleId}`)).status()).toBe(200);
+    expect((await participant.get(`${request}/messages/${secret}/files/1`)).status()).toBe(404);
+    expect((await subscriptions(first, false)).status()).toBe(201);
+    expect((await participant.get(path + '/topics')).status()).toBe(404);
+    expect((await participant.get(`${request}/messages/${visibleId}`)).status()).toBe(404);
+  } finally { await Promise.all(contexts.map(context => context.close())); }
+});

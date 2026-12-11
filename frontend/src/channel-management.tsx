@@ -3,13 +3,12 @@ import { RoomAvatar, type Channel, type Contact } from './chat-list';
 import type { Request } from './chat-history';
 import { CloseButton, Dialog, Feedback, Icon, SearchField } from './ui';
 
-export type RoomPerson = Contact & { chat_ready: boolean; director: boolean };
+export type RoomPerson = Contact & { chat_ready: boolean; director: boolean; direct?: boolean; inherited?: boolean };
 type ManagedRoom = Channel & { created_by: string; department_id: string | null };
 export type RoomManagement = { director: boolean; departments: {id: string; name: string}[];
   channels: ManagedRoom[]; groups: ManagedRoom[] };
 const colors = [['blue', 'Синий'], ['teal', 'Бирюзовый'], ['violet', 'Сиреневый'], ['amber', 'Янтарный'], ['rose', 'Розовый']] as const;
 type Kind = 'group' | 'channel';
-const label = (kind?: Kind) => kind === 'group' ? 'группа' : 'канал';
 
 async function avatarImage(file: File) {
   if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type) || file.size > 5 * 1024 * 1024) {
@@ -60,7 +59,7 @@ function HistorySetting({value, change}: {value: boolean; change: (value: boolea
 }
 
 export function CreateRoom({people, management, request, close, created}: {people: RoomPerson[]; management?: RoomManagement;
-  request: Request; close: () => void; created: (id: number, kind: Kind, name: string, avatar: string | null, firstTopic?: string) => void}) {
+  request: Request; close: () => void; created: (id: number, kind: Kind, name: string, avatar: string | null, firstTopic?: string, topicId?: number) => void}) {
   const [kind, setKind] = useState<Kind>();
   const [selecting, setSelecting] = useState(false);
   const [name, setName] = useState('');
@@ -94,9 +93,9 @@ export function CreateRoom({people, management, request, close, created}: {peopl
     setError('');
     try {
       const data = {name: name.trim(), avatar, historyForNewMembers, memberIds: members};
-      const result = await request<{id: number}>(kind === 'group' ? '/channel-management/groups' : '/channel-management',
-        'POST', kind === 'group' ? data : {...data, departmentId, firstTopic: firstTopic.trim()});
-      created(result.id, kind, data.name, avatar, kind === 'channel' ? firstTopic.trim() : undefined);
+      const result = await request<{id: number; topicId?: number}>(kind === 'group' ? '/channel-management/groups' : '/channel-management',
+        'POST', kind === 'group' ? data : {...data, departmentId, firstTopic: firstTopic.trim(), topicAccess: 'independent'});
+      created(result.id, kind, data.name, avatar, kind === 'channel' ? firstTopic.trim() : undefined, result.topicId);
     } catch (reason) { setError(reason instanceof Error ? reason.message : 'Не удалось создать чат.'); }
     finally { setBusy(false); }
   }
@@ -135,7 +134,7 @@ export function CreateRoom({people, management, request, close, created}: {peopl
 }
 
 export function CreateTopic({ id, name, change, request, close, created }: { id: number; name: string; change: (name: string) => void;
-  request: Request; close: (discard?: boolean) => void; created: (name: string) => void }) {
+  request: Request; close: (discard?: boolean) => void; created: (name: string, id?: number) => void }) {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const field = useRef<HTMLInputElement>(null);
@@ -148,7 +147,10 @@ export function CreateTopic({ id, name, change, request, close, created }: { id:
       if (busy || !name.trim()) return;
       setBusy(true);
       setError('');
-      try { created((await request<{ name: string }>(`/channels/${id}/topics`, 'POST', { name: name.trim() })).name); }
+      try {
+        const topic = await request<{ name: string; id?: number }>(`/channels/${id}/topics`, 'POST', { name: name.trim() });
+        created(topic.name, topic.id);
+      }
       catch (reason) { setError(reason instanceof Error ? reason.message : 'Не удалось создать тему.'); }
       finally { setBusy(false); }
     }}>
@@ -174,8 +176,9 @@ function DiscardRoomEdits({ keep, discard }: { keep: () => void; discard: () => 
 
 export type RoomDraft = { name: string; avatar: string | null; history: boolean; person: string };
 
-export function RoomDetails({room, people, userId, request, close, changed, drafts}: {room: Channel; people: RoomPerson[]; userId: string;
-  request: Request; close: () => void; changed: () => void; drafts: Map<number, RoomDraft>}) {
+export function RoomDetails({room, people, userId, request, close, changed, drafts, topics, openTopic}: {room: Channel; people: RoomPerson[]; userId: string;
+  request: Request; close: () => void; changed: () => void; drafts: Map<number, RoomDraft>;
+  topics?: Channel[]; openTopic?: (id: number, trigger: HTMLElement) => void}) {
   const draft = drafts.get(room.id);
   const [name, setName] = useState(draft?.name ?? room.name);
   const [avatar, setAvatar] = useState(draft ? draft.avatar : room.avatar ?? null);
@@ -237,25 +240,31 @@ export function RoomDetails({room, people, userId, request, close, changed, draf
     {error && <Feedback tone="error">{error}</Feedback>}
     {room.canManage ? <form className="room-form" onSubmit={event => {
       event.preventDefault();
-      void save(prefix + '/update', {name: name.trim(), avatar, historyForNewMembers: history}, true);
+      void save(prefix + '/update', {name: name.trim(), ...(room.parentId ? {} : { avatar }), historyForNewMembers: history}, true);
     }}>
-      <Appearance name={name} avatar={avatar} change={setAvatar} error={setError} />
+      {!room.parentId && <Appearance name={name} avatar={avatar} change={setAvatar} error={setError} />}
       <label>Название<input value={name} onChange={event => setName(event.target.value)} required maxLength={60} /></label>
       <HistorySetting value={history} change={setHistory} />
       <div className="actions"><button disabled={busy || !name.trim()}>Сохранить</button></div>
-    </form> : <div className="room-summary"><RoomAvatar name={room.name} avatar={room.avatar} />
-      <p className="meta">Закрытый {label(room.kind) === 'группа' ? 'чат группы' : 'канал'}</p></div>}
+    </form> : <div className="room-summary"><RoomAvatar name={room.name} avatar={room.avatar} /></div>}
+    {room.private && <p className="meta">{room.independentTopics ? 'Участники канала получают доступ ко всем его темам.'
+      : 'Переписку видят приглашённые участники.'}</p>}
+    {!!topics?.length && <section className="room-members"><h3>Темы канала</h3>
+      <ul className="room-people pane-scroll">{topics.map(topic => <li key={topic.id}>
+        <button type="button" className="secondary" disabled={busy || dirty} onClick={event => openTopic?.(topic.id, event.currentTarget)}>{topic.name}</button>
+      </li>)}</ul></section>}
     {members && <section className="room-members"><h3>Участники <small>{members.length}</small></h3>
       <ul className="room-people pane-scroll">{members.map(member => <li key={member.id}>
-        <span><RoomAvatar name={member.display_name} />{member.display_name}</span>
-        {room.canManage && (isDirector || !member.director) && <button className="secondary" type="button" disabled={busy}
+        <span><RoomAvatar name={member.display_name} />{member.display_name}{member.inherited && <small className="meta">Через канал</small>}</span>
+        {room.canManage && (!room.parentId || member.direct) && (isDirector || !member.director) && <button className="secondary" type="button" disabled={busy}
           aria-label={`Исключить ${member.display_name}`} onClick={() => void save(prefix + '/members', {userId: member.id, subscribed: false})}>Исключить</button>}
       </li>)}</ul>
       {room.canManage && <form className="room-add-member" onSubmit={event => {event.preventDefault();
         if (person) void save(prefix + '/members', {userId: person, subscribed: true}); }}>
         <label>Добавить сотрудника<select aria-label="Добавить сотрудника" value={person} onChange={event => setPerson(event.target.value)} required>
           <option value="">Выберите сотрудника</option>
-          {people.filter(item => item.chat_ready && (isDirector || !item.director) && !members.some(member => member.id === item.id))
+          {people.filter(item => item.chat_ready && (isDirector || !item.director) &&
+            !members.some(member => member.id === item.id && (!room.parentId || member.direct)))
             .map(item => <option key={item.id} value={item.id}>{item.display_name}</option>)}
         </select></label><button className="secondary" disabled={busy || !person}>Добавить участника</button>
       </form>}

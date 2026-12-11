@@ -136,7 +136,7 @@ export async function subscribedMessages(credential: Credential, messages: Messa
 }
 
 type HistoryQuery = { search?: string; recipients?: number[]; channel?: { id: number; topic?: string };
-  before?: number; around?: number; unread?: boolean; starred?: boolean };
+  before?: number; around?: number; after?: number; unread?: boolean; starred?: boolean };
 
 function messageRange(anchor: number | 'newest', before: number, after: number, includeAnchor = false) {
   return new URLSearchParams({ anchor: String(anchor), num_before: String(before), num_after: String(after),
@@ -242,8 +242,9 @@ export async function readChatMessages(credential: Credential & { externalId: nu
   await addReadFlag(credential, ids);
 }
 
-export async function history(credential: Credential, { search, recipients, channel, before, around, unread, starred }: HistoryQuery = {}) {
-  const params = around === undefined ? messageRange(before ?? 'newest', 100, 0) : messageRange(around, 49, 50, true);
+export async function history(credential: Credential, { search, recipients, channel, before, around, after, unread, starred }: HistoryQuery = {}) {
+  const params = around !== undefined ? messageRange(around, 49, 50, true)
+    : after !== undefined ? messageRange(after, 0, 100) : messageRange(before ?? 'newest', 100, 0);
   const narrow = [];
   if (search) narrow.push({ operator: 'search', operand: search });
   if (recipients) narrow.push({ operator: 'dm', operand: recipients });
@@ -253,14 +254,15 @@ export async function history(credential: Credential, { search, recipients, chan
   if (starred) narrow.push({ operator: 'is', operand: 'starred' });
   if (narrow.length) params.set('narrow', JSON.stringify(narrow));
   for (;;) {
-    const { messages, found_oldest } = await zulip<{ messages: Message[]; found_oldest: boolean }>('messages?' + params, credential);
+    const { messages, found_oldest, found_newest } = await zulip<{ messages: Message[]; found_oldest: boolean; found_newest: boolean }>(
+      'messages?' + params, credential);
     if (channel) {
       await requireSubscription(credential, channel.id);
       return messages.filter(message => message.stream_id === channel.id);
     }
     const visible = await subscribedMessages(credential, messages);
-    if (visible.length || !messages.length || found_oldest || around !== undefined) return visible;
-    params.set('anchor', String(messages[0].id));
+    if (visible.length || !messages.length || (after === undefined ? found_oldest : found_newest) || around !== undefined) return visible;
+    params.set('anchor', String(after === undefined ? messages[0].id : messages.at(-1)!.id));
   }
 }
 

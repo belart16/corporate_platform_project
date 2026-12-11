@@ -3,7 +3,13 @@ import { dayLabel, messageDate, timeLabel, type Conversation, type Message, type
 import { Avatar, Badge, Icon } from './ui';
 
 export type Channel = { id: number; name: string; private: boolean; kind?: 'group' | 'channel'; managed?: boolean;
-  canManage?: boolean; avatar?: string | null; historyForNewMembers?: boolean; member?: false };
+  canManage?: boolean; avatar?: string | null; historyForNewMembers?: boolean; member?: false; independentTopics?: boolean;
+  parentId?: number; parentName?: string; parentAvatar?: string | null; partial?: boolean; arrival?: RoomNotice };
+export type RoomNotice = { id: string; channelId: number; at: string; text: string };
+
+export function roomActivity(room: Channel, latest?: Message) {
+  return Math.max(latest?.timestamp ?? 0, room.arrival ? Date.parse(room.arrival.at) / 1000 : 0);
+}
 export type DirectChat = { kind: 'direct'; anchor: number; conversation: Conversation; latest?: Message };
 export type ChannelChat = { kind: 'channel'; id: number; topic?: string };
 export type Contact = { id: string; display_name: string };
@@ -54,8 +60,8 @@ function rowMenu(menu: RowMenu) {
   };
 }
 
-function RowAside({ latest, unread, pinned }: { latest?: Message; unread: number; pinned?: boolean }) {
-  const date = latest && messageDate(latest);
+function RowAside({ latest, unread, pinned, date: explicitDate }: { latest?: Message; unread: number; pinned?: boolean; date?: Date }) {
+  const date = explicitDate ?? (latest && messageDate(latest));
   return <span className="chat-row-aside">
     {date && <time dateTime={date.toISOString()} title={dayLabel.format(date)}>{timeLabel.format(date)}</time>}
     <span className="chat-row-indicators">{pinned && <span className="chat-pin-mark" title="Закреплено"><Icon name="pin" /></span>}
@@ -91,57 +97,64 @@ export function DirectEntry({ item, active, disabled, unread, pinned, menu, choo
   </li>;
 }
 
-export function ChannelEntry({ channel, expanded, active, latest, unread, pinned, disabled, menu, request, fail, toggle, choose, revision, topicForm }: {
+export function ChannelEntry({ channel, expanded, active, latest, unread, pinned, disabled, menu, request, fail, toggle, choose, revision, topicForm, available }: {
   channel: Channel; expanded: boolean; active?: ChannelChat; latest?: Message; unread: TopicUnread[]; pinned: boolean; disabled: boolean;
   choose: (topic: string | null, button: HTMLButtonElement) => void;
   menu: RowMenu; request: Request; fail: (error: unknown) => void; toggle: (button: HTMLButtonElement) => void; revision: number;
   topicForm?: React.ReactNode;
+  available?: { name: string; latest?: Message; arrival?: RoomNotice }[];
 }) {
   const [topics, setTopics] = useState<string[]>();
-  const expandable = channel.kind !== 'group' && channel.member !== false;
+  const expandable = channel.kind !== 'group' && (channel.member !== false || channel.partial);
   useEffect(() => {
-    if (!expanded || !expandable) return;
+    if (!expanded || !expandable || channel.independentTopics) return;
     let current = true;
     void request<string[]>(`/channels/${channel.id}/topics`)
       .then(items => { if (current) setTopics(items); })
       .catch(error => { if (current) fail(error); });
     return () => { current = false; };
-  }, [channel.id, expanded, expandable, latest?.id, request, fail, revision]);
+  }, [channel.id, channel.independentTopics, expanded, expandable, latest?.id, request, fail, revision]);
+  const choices = available?.map(item => item.name) ?? topics;
   const listId = 'channel-topics-' + channel.id;
   const totalUnread = unread.reduce((total, topic) => total + topic.count, 0);
-  const description = [channel.private ? 'Закрытый канал' : undefined, unreadDescription(totalUnread)].filter(Boolean).join('. ');
+  const description = unreadDescription(totalUnread);
+  const arrival = channel.arrival && Date.parse(channel.arrival.at) / 1000 > (latest?.timestamp ?? 0) ? channel.arrival : undefined;
   return <li className="chat-entry">
     <div className="chat-entry-row" data-current={Boolean(active && !expanded) || undefined}>
       <button className="chat-row channel-toggle" type="button" aria-label={channel.name} aria-expanded={expandable ? expanded : undefined}
         aria-current={!expandable && active ? 'page' : undefined} aria-haspopup="menu" {...rowMenu(menu)}
-        aria-controls={expandable ? listId : undefined} aria-busy={expanded && topics === undefined || undefined}
+        aria-controls={expandable ? listId : undefined} aria-busy={expanded && choices === undefined || undefined}
         aria-description={description || undefined} onClick={event => toggle(event.currentTarget)}>
         <RoomAvatar name={channel.name} avatar={channel.avatar} />
         <span className="chat-row-text">
-          <strong>{channel.name}{channel.private && <span className="chat-private" title="Закрытый канал"><Icon name="lock" /></span>}</strong>
-          {channel.member === false ? <small>Управление</small> : latest && <small>{preview(latest)}</small>}
+          <strong>{channel.name}</strong>
+          {arrival ? <small>{arrival.text}</small> : channel.member === false && !channel.partial ? <small>Управление</small>
+            : latest && <small>{preview(latest)}</small>}
         </span>
-        <RowAside latest={latest} unread={totalUnread} pinned={pinned} />
+        <RowAside latest={latest} date={arrival ? new Date(arrival.at) : undefined} unread={totalUnread} pinned={pinned} />
         {expandable && <span className="chat-chevron"><Icon name="chevron" /></span>}
       </button>
     </div>
-    {expandable && <ul className="chat-topics" id={listId} hidden={!expanded || topics === undefined}>
-      {topics?.map(topic => {
+    {expandable && <ul className="chat-topics" id={listId} hidden={!expanded || choices === undefined}>
+      {choices?.map(topic => {
         const key = topicKey(topic);
         const count = unread.find(item => topicKey(item.name) === key)?.count ?? 0;
+        const dedicated = available?.find(item => item.name === topic);
+        const invitationDate = dedicated?.arrival && Date.parse(dedicated.arrival.at) / 1000 > (dedicated.latest?.timestamp ?? 0)
+          ? new Date(dedicated.arrival.at) : undefined;
         return <li key={topic}>
           <button className="chat-topic-row" type="button" aria-label={topic || 'Общий чат'} disabled={disabled} aria-description={unreadDescription(count)}
             aria-current={active?.topic !== undefined && topicKey(active.topic) === key ? 'page' : undefined}
             onClick={event => choose(topic, event.currentTarget)}>
             <span className="chat-row-text" title={topic}>{topic || 'Общий чат'}</span>
-            <RowAside latest={latest && topicKey(latest.topic) === key ? latest : undefined} unread={count} />
+            <RowAside latest={dedicated?.latest ?? (latest && topicKey(latest.topic) === key ? latest : undefined)} date={invitationDate} unread={count} />
           </button>
         </li>;
       })}
-      <li><button className="chat-topic-row chat-create-topic" type="button" aria-expanded={Boolean(topicForm)}
+      {(!channel.independentTopics || channel.canManage && channel.member !== false) && <li><button className="chat-topic-row chat-create-topic" type="button" aria-expanded={Boolean(topicForm)}
         disabled={disabled} onClick={event => choose(null, event.currentTarget)}>
         <Icon name="plus" />Новая тема
-      </button>{topicForm}</li>
+      </button>{topicForm}</li>}
     </ul>}
   </li>;
 }

@@ -412,7 +412,9 @@
         "summary": "Подготовить именованную тему в доступном канале до первого сообщения",
         "parameters": [{"$ref": "#/components/parameters/ChatChannelId"}, {"$ref": "#/components/parameters/PlatformOrigin"}],
         "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/TopicName"}}}},
-        "responses": {"201": {"description": "Название темы", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/TopicName"}}}},
+        "responses": {"201": {"description": "Название темы и идентификатор отдельной переписки, если она создана", "content": {"application/json": {"schema": {
+          "type": "object", "required": ["name"], "properties": {"name": {"type": "string"}, "id": {"type": "integer", "minimum": 1}}
+        }}}},
           "400": {"description": "Название темы недопустимо"}, "404": {"description": "Канал недоступен или использует общую тему"}}
       }
     },
@@ -422,7 +424,7 @@
         "parameters": [{"$ref": "#/components/parameters/ChatChannelId"},
           {"name": "topic", "in": "query", "schema": {"type": "string", "maxLength": 60}},
           {"$ref": "#/components/parameters/ChatBefore"},
-          {"$ref": "#/components/parameters/ChatAround"}],
+          {"$ref": "#/components/parameters/ChatAround"}, {"$ref": "#/components/parameters/ChatAfter"}],
         "responses": {
           "200": {"description": "История", "content": {"application/json": {"schema": {"type": "array", "items": {"$ref": "#/components/schemas/Message"}}}}},
           "400": {"description": "Неверный запрос"},
@@ -430,6 +432,15 @@
           "404": {"description": "Канал недоступен"},
           "503": {"description": "Интеграция временно недоступна"}
         }
+      }
+    },
+    "/api/v1/channels/{id}/notices": {
+      "get": {
+        "summary": "Последние служебные записи о приглашениях в доступный чат",
+        "parameters": [{"$ref": "#/components/parameters/ChatChannelId"}],
+        "responses": {"200": {"description": "До 100 записей в порядке появления", "content": {"application/json": {"schema": {
+          "type": "array", "items": {"$ref": "#/components/schemas/RoomNotice"}
+        }}}}, "404": {"description": "Чат недоступен"}}
       }
     },
     "/api/v1/channels/{id}/members": {
@@ -480,10 +491,13 @@
           "departmentId": {"type": "string", "format": "uuid"}, "name": {"type": "string", "minLength": 1, "maxLength": 60},
           "avatar": {"$ref": "#/components/schemas/RoomAvatar"}, "historyForNewMembers": {"type": "boolean"},
           "memberIds": {"type": "array", "items": {"type": "string", "format": "uuid"}},
-          "firstTopic": {"type": "string", "minLength": 1, "maxLength": 60}
+          "firstTopic": {"type": "string", "minLength": 1, "maxLength": 60},
+          "topicAccess": {"enum": ["independent"], "description": "Создать канал с отдельным доступом к темам. Требует firstTopic"}
         }, "required": ["departmentId", "name"], "additionalProperties": false}}}},
         "responses": {
-          "201": {"description": "Канал создан", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ChatId"}}}},
+          "201": {"description": "Канал создан. topicId присутствует для отдельной первой темы", "content": {"application/json": {"schema": {
+            "type": "object", "required": ["id"], "properties": {"id": {"type": "integer"}, "topicId": {"type": "integer"}}
+          }}}},
           "400": {"description": "Неверный запрос или имя уже занято в Zulip"},
           "401": {"description": "Требуется активная сессия"},
           "403": {"description": "Управление каналами подразделения запрещено"},
@@ -498,7 +512,8 @@
         "parameters": [{"$ref": "#/components/parameters/ChatChannelId"}],
         "responses": {
           "200": {"description": "Текущий состав", "content": {"application/json": {"schema": {"type": "array", "items": {
-            "type": "object", "properties": {"id": {"type": "string", "format": "uuid"}, "display_name": {"type": "string"}, "director": {"type": "boolean"}},
+            "type": "object", "properties": {"id": {"type": "string", "format": "uuid"}, "display_name": {"type": "string"}, "director": {"type": "boolean"},
+              "direct": {"type": "boolean"}, "inherited": {"type": "boolean"}},
             "required": ["id", "display_name", "director"], "additionalProperties": false
           }}}}},
           "400": {"description": "Неверный запрос"},
@@ -546,7 +561,7 @@
           {"name": "unread", "in": "query", "schema": {"type": "string", "enum": ["true"]}},
           {"name": "starred", "in": "query", "description": "Ограничить поиск личным избранным", "schema": {"type": "string", "enum": ["true"]}},
           {"$ref": "#/components/parameters/ChatBefore"},
-          {"$ref": "#/components/parameters/ChatAround"}
+          {"$ref": "#/components/parameters/ChatAround"}, {"$ref": "#/components/parameters/ChatAfter"}
         ],
         "responses": {
           "200": {
@@ -2227,6 +2242,10 @@
         "name": "before", "in": "query", "schema": {"type": "integer", "minimum": 1},
         "description": "Сообщения строго раньше указанного ID. Несовместимо с around."
       },
+      "ChatAfter": {
+        "name": "after", "in": "query", "description": "Начальная позиция для более новых сообщений, не включая эту позицию",
+        "schema": {"type": "integer", "minimum": 1}
+      },
       "ChatAround": {
         "name": "around", "in": "query", "schema": {"type": "integer", "minimum": 1},
         "description": "История вокруг указанного доступного сообщения. Для личной или групповой беседы требуется conversation."
@@ -2715,10 +2734,15 @@
         "type": "object",
         "properties": {"id": {"type": "integer", "minimum": 1}, "name": {"type": "string"}, "private": {"type": "boolean"},
           "managed": {"type": "boolean"}, "kind": {"enum": ["channel", "group"]}, "avatar": {"$ref": "#/components/schemas/RoomAvatar"},
-          "historyForNewMembers": {"type": "boolean"}, "canManage": {"type": "boolean"}},
+          "historyForNewMembers": {"type": "boolean"}, "canManage": {"type": "boolean"}, "independentTopics": {"type": "boolean"},
+          "parentId": {"type": ["integer", "null"]}, "parentName": {"type": ["string", "null"]},
+          "parentAvatar": {"$ref": "#/components/schemas/RoomAvatar"}, "arrival": {"$ref": "#/components/schemas/RoomNotice"}},
         "required": ["id", "name", "private", "managed"],
         "additionalProperties": false
       },
+      "RoomNotice": {"type": "object", "required": ["id", "channelId", "at", "text"], "properties": {
+        "id": {"type": "string"}, "channelId": {"type": "integer"}, "at": {"type": "string", "format": "date-time"}, "text": {"type": "string"}
+      }},
       "ChannelManagement": {
         "type": "object",
         "properties": {
@@ -2733,7 +2757,8 @@
       "ManagedRoom": {"type": "object", "required": ["id", "kind", "name", "department_id", "created_by", "avatar", "historyForNewMembers"], "properties": {
         "id": {"type": "integer"}, "kind": {"enum": ["group", "channel"]}, "name": {"type": "string"},
         "department_id": {"type": ["string", "null"], "format": "uuid"}, "created_by": {"type": "string", "format": "uuid"},
-        "avatar": {"$ref": "#/components/schemas/RoomAvatar"}, "historyForNewMembers": {"type": "boolean"}
+        "avatar": {"$ref": "#/components/schemas/RoomAvatar"}, "historyForNewMembers": {"type": "boolean"},
+        "parentId": {"type": ["integer", "null"]}, "independentTopics": {"type": "boolean"}
       }},
       "MessageReaction": {"type": "object", "required": ["code", "count", "selected"], "additionalProperties": false, "properties": {
         "code": {"enum": ["1f44d", "2764", "1f389", "1f440"]}, "count": {"type": "integer", "minimum": 1}, "selected": {"type": "boolean"}

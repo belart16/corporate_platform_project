@@ -29,9 +29,10 @@ export function messageUrl(path: string, params: Record<string, string | number 
 const empty: Message[] = [];
 
 export function useMessagePage(url: string | undefined, request: Request, fail: (error: unknown) => void, refresh = 0, access = 0, offline = false) {
-  const [page, setPage] = useState<{ url: string; access: number; items: Message[]; oldest: boolean }>();
+  const [page, setPage] = useState<{ url: string; access: number; items: Message[]; oldest: boolean; newest: boolean }>();
   const [busy, setBusy] = useState(false);
   const revision = useRef(0);
+  const paging = useRef<number>(undefined);
 
   useEffect(() => {
     const version = ++revision.current;
@@ -42,7 +43,7 @@ export function useMessagePage(url: string | undefined, request: Request, fail: 
       if (version === revision.current) {
         setPage(previous => previous?.url === url && previous.access === access
           ? { ...previous, items: merge(previous.items, items) }
-          : { url, access, items, oldest: !items.length });
+          : { url, access, items, oldest: !items.length, newest: !new URL(url, location.origin).searchParams.has('around') });
       }
     }).catch(error => {
       if (version === revision.current) { setPage(undefined); fail(error); }
@@ -52,23 +53,32 @@ export function useMessagePage(url: string | undefined, request: Request, fail: 
 
   const current = page?.url === url && page?.access === access ? page : undefined;
   const items = current?.items ?? empty;
-  async function older() {
-    if (!url || !items.length || busy || offline) return false;
+  async function extend(direction: 'before' | 'after') {
+    if (!url || !current || !items.length || busy || offline || paging.current === revision.current ||
+        (direction === 'before' ? current.oldest : current.newest)) return false;
     const version = revision.current;
+    paging.current = version;
     const query = new URL(url, location.origin);
     query.searchParams.delete('around');
-    query.searchParams.set('before', String(items[0].id));
+    query.searchParams.set(direction, String(direction === 'before' ? items[0].id : items.at(-1)!.id));
     setBusy(true);
     try {
       const previous = await request<Message[]>(query.pathname + query.search);
       if (version === revision.current) {
-        setPage({ url, access, items: merge(previous, items), oldest: !previous.length });
+        setPage({ ...current, items: merge(items, previous),
+          oldest: direction === 'before' ? !previous.length : current.oldest,
+          newest: direction === 'after' ? !previous.length : current.newest });
         return Boolean(previous.length);
       }
     } catch (error) {
       if (version === revision.current) fail(error);
-    } finally { if (version === revision.current) setBusy(false); }
+    } finally {
+      if (paging.current === version) paging.current = undefined;
+      if (version === revision.current) setBusy(false);
+    }
     return false;
   }
-  return { items, busy, older, loaded: Boolean(current), hasOlder: Boolean(!offline && items.length && !current?.oldest) };
+  return { items, busy, older: () => extend('before'), newer: () => extend('after'), loaded: Boolean(current),
+    hasOlder: Boolean(!offline && items.length && !current?.oldest), hasNewer: Boolean(!offline && items.length && !current?.newest),
+    latest: current?.newest ?? false };
 }

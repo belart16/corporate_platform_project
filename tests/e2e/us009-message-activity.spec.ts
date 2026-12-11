@@ -35,8 +35,8 @@ test('US-009 реакции видны собеседникам, избранн�
     await first.getByRole('button', { name: 'Личная беседа: Исполнитель', exact: true }).click();
     await second.getByRole('button', { name: 'Личная беседа: Назначающий', exact: true }).click();
     const message = (page: typeof first) => page.locator(`[data-message-id="${id}"]`);
-    const action = message(second).getByRole('button', { name: 'Действия с сообщением', exact: true });
-    await action.press('Enter');
+    const action = message(second).locator('.message-bubble');
+    await action.press('Shift+F10');
     const menu = second.getByRole('menu', { name: 'Действия с сообщением' });
     await expect(menu.getByRole('menuitemcheckbox', { name: 'Палец вверх' })).toBeFocused();
     await second.keyboard.press('Escape');
@@ -47,7 +47,7 @@ test('US-009 реакции видны собеседникам, избранн�
       injected = true;
       return route.fulfill({ status: 503, json: { message: 'Синтетический отказ' } });
     });
-    await action.click();
+    await action.click({ button: 'right' });
     await menu.getByRole('menuitemcheckbox', { name: 'Палец вверх' }).click();
     await expect(message(second).getByRole('alert')).toHaveText('Не удалось сохранить действие.');
     expect((await direct(b)).reactions).toEqual([]);
@@ -57,12 +57,15 @@ test('US-009 реакции видны собеседникам, избранн�
     expect((await direct(a)).reactions).toEqual([{ code: '1f44d', count: 1, selected: false }]);
     expect((await b.request.post(path, { data: { selection: '1f44d', selected: true } })).status()).toBe(201);
     expect((await direct(b)).reactions).toEqual([{ code: '1f44d', count: 1, selected: true }]);
+    await message(first).getByRole('button', { name: 'Палец вверх, 1', exact: true }).click();
+    await expect(message(second).getByRole('button', { name: 'Палец вверх, 2', exact: true, pressed: true })).toBeVisible();
+    await message(first).getByRole('button', { name: 'Палец вверх, 2', exact: true, pressed: true }).click();
 
-    await action.click();
+    await action.click({ button: 'right' });
     await menu.getByRole('menuitem', { name: 'В избранное', exact: true }).click();
     await expect(message(second)).toContainText('В избранном');
     await second.setViewportSize({ width: 1440, height: 900 });
-    await action.click();
+    await action.click({ button: 'right' });
     await expect(menu.getByRole('menuitemcheckbox', { name: 'Палец вверх', checked: true })).toBeVisible();
     await second.screenshot({ path: testInfo.outputPath('desktop-reactions.png') });
     await second.keyboard.press('Escape');
@@ -76,6 +79,9 @@ test('US-009 реакции видны собеседникам, избранн�
     await second.getByRole('button', { name: 'Избранное', exact: true }).click();
     const saved = second.getByRole('region', { name: 'Избранное', exact: true });
     const search = saved.getByRole('searchbox', { name: 'Поиск в избранном' });
+    await expect(search).toHaveCount(0);
+    await saved.getByRole('button', { name: 'Поиск в избранном', exact: true }).click();
+    await expect(search).toBeFocused();
     await search.fill(content);
     await search.press('Enter');
     await expect(saved.getByRole('button', { name: 'Открыть сообщение', exact: true })).toBeVisible();
@@ -90,10 +96,13 @@ test('US-009 реакции видны собеседникам, избранн�
     expect((await a.request.post(path, { data: { selection: '2764', selected: true } })).status()).toBe(201);
     await b.setOffline(false);
     await expect(message(second)).toContainText('Сердце, 1');
-    await action.click();
+    await action.click({ button: 'right' });
     await menu.getByRole('menuitemcheckbox', { name: 'Палец вверх', checked: true }).click();
     await expect(message(first)).not.toContainText('Палец вверх');
-    await action.click();
+    await expect(message(second)).not.toContainText('Палец вверх');
+    await expect(message(second)).toContainText('В избранном');
+    await action.click({ button: 'right' });
+    await expect(menu.getByRole('menuitem', { name: 'Убрать из избранного', exact: true })).toBeVisible();
     await menu.getByRole('menuitem', { name: 'Убрать из избранного', exact: true }).click();
     await expect(message(second)).not.toContainText('В избранном');
     expect(await (await b.request.get(favorites)).json()).toEqual([]);

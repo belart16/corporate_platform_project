@@ -106,7 +106,7 @@
 .chat-topic-editor { margin: var(--space-1) var(--space-2) var(--space-2); padding: var(--space-3);
   background: var(--quiet); border-radius: var(--radius-control); }
 .chat-topic-editor input { inline-size: 100%; }
-.fjord-chat :is(.chat-older-conversations, .chat-sidebar-scroll > .feedback) { margin: var(--space-3); }
+.fjord-chat .chat-sidebar-scroll > .feedback { margin: var(--space-3); }
 .fjord-chat .chat-back { display: none; }
 
 .fjord-chat .thread-head {
@@ -130,9 +130,9 @@
 .fjord-chat .chat-history { background: var(--sidebar); padding: var(--space-3) var(--space-4); }
 .fjord-chat .chat-history:focus-visible { outline-offset: -3px; }
 .fjord-chat .chat-history > button { display: block; margin: 0 auto var(--space-2); }
-.chat-new-messages { display: flex; flex: none; justify-content: flex-end; padding: var(--space-1) var(--pane-inset);
-  background: var(--sidebar); }
-.chat-new-messages button.secondary { background: var(--selected); }
+.chat-page-marker { display: block; block-size: 1px; }
+.chat-system-notice { text-align: center; padding-inline: var(--space-2); color: var(--muted); font-size: var(--type-small); }
+.chat-system-notice span { display: inline-block; padding: 2px var(--space-2); border-radius: 1rem; background: var(--quiet); }
 .fjord-chat .chat-no-target { display: grid; min-height: 100%; place-items: center; }
 .fjord-chat .chat-no-target .feedback { border: 0; background: transparent; }
 .fjord-chat .message-list { width: 100%; }
@@ -159,15 +159,20 @@
 .message-meta-row, .message-activity { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); }
 .message-meta-row { justify-content: space-between; }
 .message-meta-row .message-time { margin-inline-start: auto; }
-.message-activity-button.icon-button { inline-size: 1.75rem; min-height: 1.75rem; border-radius: .45rem; }
-.message-activity-button .icon, .message-starred .icon { width: .9375rem; height: .9375rem; }
-.message-reaction { padding-inline: var(--space-1); border-radius: 1rem; border: 1px solid var(--line); background: var(--surface);
+.message-touch-actions.icon-button { display: none; }
+.message-starred .icon { width: .9375rem; height: .9375rem; }
+.message-reaction.secondary { min-height: 1.75rem; padding: 0 var(--space-2); border-radius: 1rem; border: 1px solid var(--line); background: var(--surface);
   color: var(--text); font-size: .8125rem; }
-.message-reaction[data-selected] { border-color: var(--control); background: var(--selected); }
+.message-reaction.secondary[aria-pressed="true"] { border-color: var(--control); background: var(--selected); }
+.message-reaction-picker { display: flex; justify-content: space-between; gap: var(--space-1); border-block-end: 1px solid var(--line); }
+.chat-action-menu .message-reaction-picker button.secondary { flex: 1; justify-content: center; padding-inline: 0; font-size: 1.1rem; }
+.chat-action-menu .message-reaction-picker button[aria-checked="true"]::after { content: none; }
 .message-starred { display: inline-flex; color: var(--accent-ink); }
 .message-activity-error { flex-basis: 100%; color: var(--error-ink); }
 .message-activity-error button { margin-inline-start: var(--space-2); }
 .chat-favorites-search { padding: var(--space-2) var(--pane-inset); border-bottom: 1px solid var(--line); }
+.chat-favorites-search[hidden] { display: none; }
+.chat-close-search > .icon { display: none; }
 .fjord-chat .chat-message-topic { display: block; }
 
 .fjord-chat .fjord-composer {
@@ -295,6 +300,16 @@
     margin-block: -1px; padding: 3px; background-clip: content-box; }
   .fjord-chat .chat-search .search-submit { inset-inline-start: 0; width: var(--control-height); min-height: var(--control-height); }
   .fjord-chat .chat-search input { padding-inline-start: calc(var(--control-height) + var(--space-1)); }
-  .message-activity-button.icon-button { inline-size: var(--control-height); min-height: var(--control-height); }
   .chat-file-preview .selected-attachments .icon-button { min-height: var(--control-height); width: var(--control-height); }
+}
+
+@media (hover: none), (pointer: coarse) {
+  .message-touch-actions.icon-button { display: inline-flex; inline-size: var(--control-height); min-height: var(--control-height); }
+  .message-reaction.secondary { min-height: var(--control-height); }
+}
+
+@media (width < 48rem) {
+  .fjord-chat .chat-close-search.secondary { inline-size: var(--control-height); padding: 0; }
+  .chat-close-search > span { display: none; }
+  .chat-close-search > .icon { display: block; }
 }

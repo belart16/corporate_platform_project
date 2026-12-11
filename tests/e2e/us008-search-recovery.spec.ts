@@ -139,7 +139,8 @@ test('US-008 поиск, непрочитанное и восстановлен�
     const stableMessage = await send('Проверка чтения старой истории ' + token);
     await expect(pane.locator(`[data-message-id="${stableMessage}"]`)).toHaveCount(1);
     const jump = page.getByRole('button', { name: 'К новым сообщениям', exact: true });
-    await expect(jump).toBeVisible();
+    await expect(jump).toHaveCount(0);
+    await expect(page.getByRole('status').filter({ hasText: 'В чате есть новые сообщения' })).toHaveCount(1);
     const offsetAfter = await pane.locator(`[data-message-id="${reading.id}"]`).evaluate(element =>
       element.getBoundingClientRect().top - element.closest('.chat-history')!.getBoundingClientRect().top);
     expect(Math.abs(offsetAfter - reading.offset)).toBeLessThanOrEqual(2);
@@ -155,7 +156,8 @@ test('US-008 поиск, непрочитанное и восстановлен�
     const offsetAfterPaging = await pane.locator(`[data-message-id="${topReading.id}"]`).evaluate(element =>
       element.getBoundingClientRect().top - element.closest('.chat-history')!.getBoundingClientRect().top);
     expect(Math.abs(offsetAfterPaging - topReading.offset)).toBeLessThanOrEqual(2);
-    await jump.click();
+    await pane.focus();
+    await pane.press('End');
     await expect(pane.locator(`[data-message-id="${stableMessage}"]`)).toBeInViewport();
     await expect(jump).toHaveCount(0);
     const inputTop = await page.getByLabel('Сообщение', { exact: true }).evaluate(input => input.getBoundingClientRect().bottom);
@@ -173,8 +175,23 @@ test('US-008 поиск, непрочитанное и восстановлен�
     await search.fill(token);
     await page.getByRole('button', { name: 'Найти', exact: true }).click();
     const target = page.getByRole('listitem').filter({ hasText: 'Контрольная точка ' + token });
-    await page.getByRole('button', { name: 'Загрузить предыдущие' }).click();
-    await expect(target).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Загрузить предыдущие' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Загрузить ранние чаты' })).toHaveCount(0);
+    await expect(pane.locator('[data-open-message]').first()).toBeVisible({ timeout: 15_000 });
+    await pane.focus();
+    await pane.press('End');
+    await expect(target).toBeVisible({ timeout: 15_000 });
+    await target.getByRole('button', { name: 'Открыть сообщение', exact: true }).click();
+    await expect(pane.locator(`[data-message-id="${baseline}"]`)).toBeInViewport();
+    const laterPage = page.waitForResponse(response => {
+      const url = new URL(response.url());
+      return url.pathname === '/api/v1/messages' && url.searchParams.has('conversation') && url.searchParams.has('after');
+    });
+    await pane.focus();
+    await pane.press('End');
+    expect((await laterPage).ok()).toBe(true);
+    await page.getByRole('button', { name: 'К результатам', exact: true }).click();
+    await expect(target.getByRole('button', { name: 'Открыть сообщение', exact: true })).toBeFocused();
     const nextSearch = page.waitForRequest(request => {
       const url = new URL(request.url());
       return url.pathname === '/api/v1/messages' && url.searchParams.get('q') === token && !url.searchParams.has('before');

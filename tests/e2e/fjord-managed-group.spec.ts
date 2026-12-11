@@ -70,6 +70,15 @@ test('EN-008 именованная группа, аватар и два реж�
       expect((await a.post(settings + '/members', {data:{userId:ids[2], subscribed}})).status()).toBe(201);
     }
     await membership(true);
+    await expect.poll(async () => (await (await c.get(channel + '/notices')).json()).map((item: {text: string}) => item.text))
+      .toContain('Назначающий добавил(а) Наблюдатель');
+    const invited = await contexts[2].newPage();
+    await invited.goto('/');
+    const chats = invited.getByRole('list', {name:'Беседы и каналы', exact:true});
+    await expect(chats.getByRole('listitem').first()).toContainText(name);
+    await chats.getByRole('button', {name, exact:true}).click();
+    await expect(invited.getByRole('region', {name:'Группа ' + name}).getByText('Назначающий добавил(а) Наблюдатель', {exact:true})).toBeVisible();
+    await invited.close();
     expect((await c.get(message)).status()).toBe(404);
     expect((await c.get(message + '/files/1')).status()).toBe(404);
     await membership(false);
@@ -98,7 +107,7 @@ test('EN-008 именованная группа, аватар и два реж�
     expect(await (await c.get(message + '/files/1')).text()).toBe('Synthetic group attachment');
     const observer = await contexts[2].newPage();
     await observer.goto('/');
-    await observer.getByRole('button', {name:name + ' план', exact:true}).click({button:'right'});
+    await observer.getByRole('complementary', {name:'Диалоги'}).getByRole('button', {name:name + ' план', exact:true}).click({button:'right'});
     await observer.getByRole('menuitem', {name:'Покинуть группу'}).click();
     await observer.getByRole('button', {name:'Покинуть', exact:true}).click();
     await expect(observer.getByRole('button', {name:name + ' план', exact:true})).toHaveCount(0);

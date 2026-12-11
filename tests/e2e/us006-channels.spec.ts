@@ -149,8 +149,8 @@ test('US-006 управление закрытым каналом, темы и �
     await aPage.getByLabel('Сообщение', { exact: true }).fill(message);
     await aPage.getByRole('button', { name: 'Отправить сообщение' }).click();
     await expect(aPage.getByText(message, { exact: true })).toBeVisible();
-    const topicButton = bPage.getByRole('button', { name: topic, exact: true });
-    await expect(channelButton(bPage)).toHaveAccessibleDescription('Закрытый канал. Непрочитанных: 1');
+    const topicButton = bPage.getByRole('complementary', { name: 'Диалоги' }).getByRole('button', { name: topic, exact: true });
+    await expect(channelButton(bPage)).toHaveAccessibleDescription('Непрочитанных: 1');
     await expect(topicButton).toHaveAccessibleDescription('Непрочитанных: 1');
     const personalText = 'Данные к графику ' + randomUUID();
     expect((await a.api.post('/api/v1/messages', { data: { recipientId: b.id, content: personalText } })).status()).toBe(201);
@@ -200,11 +200,12 @@ test('US-006 управление закрытым каналом, темы и �
     await bPage.getByRole('button', { name: 'Отправить сообщение' }).click();
     await expect(aPage.getByText('Ответ в теме ' + suffix, { exact: true })).toBeVisible();
     const unrelated = 'Другая тема ' + suffix;
+    expect((await a.api.post(channelPath + '/topics', { data: { name: unrelated } })).status()).toBe(201);
     expect((await a.api.post('/api/v1/messages', { data: { channelId: id, topic: unrelated, content: unrelated } })).status()).toBe(201);
     await expect(bPage.getByRole('button', { name: unrelated, exact: true })).toHaveCount(1);
     await expect(bPage.getByRole('list', { name: 'Сообщения' }).getByText(unrelated, { exact: true })).toHaveCount(0);
     expect((await (await b.api.get(channelPath + '/messages?' + new URLSearchParams({ topic }))).json())
-      .map((item: { topic: string }) => item.topic)).toEqual([topic, topic]);
+      .map((item: { content: string }) => item.content)).toEqual([message, 'Ответ в теме ' + suffix]);
 
     const data = { channelId: id, topic, content: `Материалы ${suffix}`, filenames: ['us007-channel.txt', 'us007-channel.md'] };
     const fileTexts = ['Synthetic channel attachment', '# Synthetic Markdown attachment'];

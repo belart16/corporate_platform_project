@@ -2,6 +2,7 @@ import { BadRequestException, Body, ConflictException, Controller, ForbiddenExce
   Param, Post, Req } from '@nestjs/common';
 import type { IncomingMessage } from 'node:http';
 import type { PoolClient } from 'pg';
+import { randomUUID } from 'node:crypto';
 import { currentUser } from '../auth/session.js';
 import { db, transaction } from '../db.js';
 import { fields, numberId, text, uuid } from '../http.js';
@@ -15,19 +16,22 @@ const manageable = `FROM app_user actor JOIN department d ON actor.permission_di
     AND p.operation = 'department_channels' AND p.revoked_at IS NULL
 ) WHERE actor.id = $1 AND actor.active AND NOT actor.technician`;
 const managedByActor = `(actor.permission_director OR
-  (c.kind = 'group' AND c.created_by = actor.id) OR
-  (c.kind = 'channel' AND EXISTS (
-    SELECT 1 FROM permission_delegation p WHERE p.user_id = actor.id AND p.department_id = c.department_id
+  (c.kind = 'group' AND c.parent_id IS NULL AND c.created_by = actor.id) OR
+  ((c.kind = 'channel' OR c.parent_id IS NOT NULL) AND EXISTS (
+    SELECT 1 FROM permission_delegation p WHERE p.user_id = actor.id AND p.department_id =
+      COALESCE(c.department_id, (SELECT parent.department_id FROM department_channel parent WHERE parent.id = c.parent_id))
       AND p.operation = 'department_channels' AND p.revoked_at IS NULL
   )))`;
 const actorChannels = 'FROM department_channel c JOIN app_user actor ON actor.id = $1 AND actor.active AND NOT actor.technician';
 const channelFields = `c.id::integer, c.kind, c.name, c.department_id, c.created_by, c.avatar,
-  c.history_for_new_members AS "historyForNewMembers"`;
+  c.history_for_new_members AS "historyForNewMembers", c.parent_id::integer AS "parentId",
+  c.independent_topics AS "independentTopics", COALESCE(c.zulip_name, c.name) AS "upstreamName"`;
 
 const settingsFields = ['name', 'avatar', 'historyForNewMembers'];
-type ChannelMetadata = { kind: 'channel' | 'group'; avatar: string | null; historyForNewMembers: boolean; canManage: boolean };
+type ChannelMetadata = { kind: 'channel' | 'group'; avatar: string | null; historyForNewMembers: boolean; canManage: boolean;
+  name: string; parentId: number | null; independentTopics: boolean; parentName?: string; parentAvatar?: string | null };
 type ManagedChannel = Omit<ChannelMetadata, 'canManage'> & {
-  id: number; name: string; department_id: string | null; created_by: string;
+  id: number; department_id: string | null; created_by: string; upstreamName: string;
 };
 type Credential = Awaited<ReturnType<typeof individual>>;
 
@@ -39,9 +43,11 @@ export function topicName(value: unknown) {
 
 export async function channelMetadata(actorId: string, ids: number[]) {
   if (!ids.length) return new Map<number, ChannelMetadata>();
-  const { rows } = await db.query<ChannelMetadata & { id: number }>(`SELECT c.id::integer, c.kind, c.avatar,
+  const { rows } = await db.query<ChannelMetadata & { id: number }>(`SELECT c.id::integer, c.kind, c.name,
+    COALESCE(parent.avatar, c.avatar) AS avatar, c.parent_id::integer AS "parentId", parent.name AS "parentName",
+    parent.avatar AS "parentAvatar", c.independent_topics AS "independentTopics",
     c.history_for_new_members AS "historyForNewMembers", ${managedByActor} AS "canManage"
-    ${actorChannels} WHERE c.id = ANY($2::bigint[])`, [actorId, ids]);
+    ${actorChannels} LEFT JOIN department_channel parent ON parent.id = c.parent_id WHERE c.id = ANY($2::bigint[])`, [actorId, ids]);
   return new Map(rows.map(({ id, ...metadata }) => [id, metadata]));
 }
 
@@ -71,17 +77,112 @@ async function checkedStream(id: number, credential: Credential, currentName: st
   return stream;
 }
 
-async function setSubscription(channel: string, externalId: number, subscribed: boolean, credential: Credential) {
-  const body = new URLSearchParams({ subscriptions: JSON.stringify(subscribed ? [{ name: channel }] : [channel]),
+async function setSubscriptions(channels: string[], externalId: number, subscribed: boolean, credential: Credential) {
+  if (!channels.length) return [];
+  const body = new URLSearchParams({ subscriptions: JSON.stringify(subscribed ? channels.map(name => ({ name })) : channels),
     principals: JSON.stringify([externalId]) });
   // Notification Bot DMs otherwise preserve the private channel name after removal.
   body.set(subscribed ? 'send_new_subscription_messages' : 'send_messages_to_removed_subscribers', 'false');
-  await zulip('users/me/subscriptions', credential, { method: subscribed ? 'POST' : 'DELETE', body });
+  const result = await zulip<{ subscribed?: Record<string, string[]> }>('users/me/subscriptions', credential,
+    { method: subscribed ? 'POST' : 'DELETE', body });
+  return subscribed ? result.subscribed?.[externalId] ?? [] : channels;
 }
 
 async function recordMembership(client: PoolClient, id: number, members: string[], actor: string, subscribed: boolean) {
   await client.query(`INSERT INTO department_channel_membership_change (channel_id, user_id, changed_by, subscribed)
     SELECT $1, member_id, $3, $4 FROM unnest($2::uuid[]) AS selected(member_id)`, [id, members, actor, subscribed]);
+}
+
+async function createPrivateTopic(client: PoolClient, parent: ManagedChannel, name: string, actor: string, credential: Credential) {
+  const { rows: [existing] } = await client.query<{ id: number; name: string }>(
+    'SELECT id::integer, name FROM department_channel WHERE parent_id = $1 AND lower(name) = lower($2)', [parent.id, name]);
+  if (existing) return existing;
+  const { subscribers } = await zulip<{ subscribers: number[] }>(`streams/${parent.id}/members`, credential);
+  const upstreamName = `Тема ${randomUUID()}`;
+  const stewardGroup = JSON.stringify({ direct_members: [credential.externalId], direct_subgroups: [] });
+  const body = new URLSearchParams({ name: upstreamName, subscribers: JSON.stringify(subscribers.filter(id => id !== credential.externalId)),
+    announce: 'false', invite_only: 'true', history_public_to_subscribers: String(parent.historyForNewMembers),
+    topics_policy: JSON.stringify('empty_topic_only'), can_add_subscribers_group: stewardGroup, can_remove_subscribers_group: stewardGroup,
+    can_administer_channel_group: stewardGroup });
+  const { id } = await zulip<{ id: number }>('channels/create', credential, { method: 'POST', body });
+  await client.query(`INSERT INTO department_channel (id, name, created_by, kind, history_for_new_members, parent_id, zulip_name)
+    VALUES ($1, $2, $3, 'group', $4, $5, $6)`, [id, name, actor, parent.historyForNewMembers, parent.id, upstreamName]);
+  const { rows } = await client.query<{ user_id: string }>('SELECT user_id FROM zulip_identity WHERE external_id = ANY($1::bigint[])', [subscribers]);
+  await recordMembership(client, id, rows.map(row => row.user_id), actor, true);
+  return { id, name };
+}
+
+export async function createIndependentTopic(request: IncomingMessage, id: number, name: string) {
+  return transaction(async client => {
+    await client.query('SELECT pg_advisory_xact_lock_shared(840093)');
+    const actor = await currentUser(request, client);
+    const parent = await managedChannel(id, actor.id, client);
+    if (!parent?.independentTopics) throw new NotFoundException();
+    return createPrivateTopic(client, parent, name, actor.id, await channelSteward());
+  });
+}
+
+export async function independentTopics(id: number) {
+  const { rows: [channel] } = await db.query<{ independent_topics: boolean }>(
+    'SELECT independent_topics FROM department_channel WHERE id = $1', [id]);
+  return channel?.independent_topics ?? false;
+}
+
+export async function availableTopics(id: number, subscribed: number[]) {
+  const { rows } = await db.query<{ id: number; name: string }>(`SELECT id::integer, name FROM department_channel
+    WHERE parent_id = $1 AND id = ANY($2::bigint[]) ORDER BY id`, [id, subscribed]);
+  return rows;
+}
+
+export async function resolveChannelTopic(id: number, topic: string | undefined, credential: Credential) {
+  if (!await independentTopics(id)) return { id, topic };
+  const subscribed = (await subscriptions(credential)).map(item => item.stream_id);
+  const selected = (await availableTopics(id, subscribed)).find(item => item.name.toLowerCase() === topic?.toLowerCase());
+  if (!selected) throw new NotFoundException();
+  return { id: selected.id, topic: '' };
+}
+
+export async function invitationNotices(roomIds: number[], userId: string, onlyMine = false) {
+  if (!roomIds.length) return [];
+  const { rows } = await db.query<{ id: string; channelId: number; at: Date; text: string }>(`SELECT event.id::text,
+      event.channel_id::integer AS "channelId", event.changed_at AS at,
+      actor.display_name || ' добавил(а) ' || member.display_name AS text
+    FROM department_channel_membership_change event JOIN department_channel room ON room.id = event.channel_id
+    JOIN app_user actor ON actor.id = event.changed_by JOIN app_user member ON member.id = event.user_id
+    WHERE event.channel_id = ANY($1::bigint[]) AND event.subscribed AND event.user_id <> event.changed_by
+      AND (NOT $3 OR event.user_id = $2)
+      AND (room.history_for_new_members OR event.changed_at >= COALESCE((SELECT max(joined.changed_at)
+        FROM department_channel_membership_change joined WHERE joined.channel_id = room.id AND joined.user_id = $2 AND joined.subscribed),
+        'infinity'::timestamptz))
+    ORDER BY event.id DESC LIMIT 100`, [roomIds, userId, onlyMine]);
+  return rows;
+}
+
+async function updateMembership(client: PoolClient, channel: ManagedChannel, userId: string, externalId: number, actorId: string,
+  subscribed: boolean, credential: Credential, verify: () => Promise<unknown>) {
+  const upstreamName = channel.upstreamName ?? channel.name;
+  await checkedStream(channel.id, credential, upstreamName);
+  if (channel.parentId) {
+    await client.query('SELECT id FROM department_channel WHERE id = $1 FOR UPDATE', [channel.parentId]);
+    const { subscribers } = await zulip<{ subscribers: number[] }>(`streams/${channel.parentId}/members`, credential);
+    if (subscribed) {
+      await client.query('INSERT INTO channel_topic_direct_grant (topic_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING',
+        [channel.id, userId]);
+    } else {
+      await client.query('DELETE FROM channel_topic_direct_grant WHERE topic_id = $1 AND user_id = $2', [channel.id, userId]);
+      if (subscribers.includes(externalId)) return;
+    }
+  }
+  const children = channel.independentTopics ? (await client.query<{ id: number; name: string }>(
+    `SELECT child.id::integer, child.zulip_name AS name FROM department_channel child WHERE child.parent_id = $1 AND
+      ($3 OR NOT EXISTS (SELECT 1 FROM channel_topic_direct_grant grant_row WHERE grant_row.topic_id = child.id AND grant_row.user_id = $2))`,
+    [channel.id, userId, subscribed])).rows : [];
+  const targets = [{ id: channel.id, name: upstreamName }, ...children];
+  await verify();
+  const changed = await setSubscriptions(targets.map(target => target.name), externalId, subscribed, credential);
+  for (const target of targets) {
+    if (changed.includes(target.name)) await recordMembership(client, target.id, [userId], actorId, subscribed);
+  }
 }
 
 @Controller('api/v1')
@@ -108,9 +209,11 @@ export class ChannelManagementController {
   }
 
   private async createChat(request: IncomingMessage, input: unknown, kind: ManagedChannel['kind']) {
-    const data = fields(input, [...settingsFields, 'memberIds', ...(kind === 'channel' ? ['departmentId', 'firstTopic'] : [])]);
+    const data = fields(input, [...settingsFields, 'memberIds', ...(kind === 'channel' ? ['departmentId', 'firstTopic', 'topicAccess'] : [])]);
     const departmentId = kind === 'channel' ? uuid(data.departmentId) : null;
     const firstTopic = data.firstTopic === undefined ? undefined : topicName(data.firstTopic);
+    const independentTopics = data.topicAccess === 'independent';
+    if (data.topicAccess !== undefined && (!independentTopics || !firstTopic)) throw new BadRequestException('Укажите первую тему');
     const { avatar, historyForNewMembers = false } = settings(data);
     const name = text(data.name, 60).trim();
     if (data.memberIds !== undefined && (!Array.isArray(data.memberIds) || data.memberIds.length > 100)) {
@@ -140,7 +243,8 @@ export class ChannelManagementController {
       const body = new URLSearchParams({ name, subscribers: JSON.stringify([creator, ...members.map(member => Number(member.external_id))]),
         announce: 'false', invite_only: 'true', history_public_to_subscribers: String(historyForNewMembers),
         can_add_subscribers_group: stewardGroup, can_remove_subscribers_group: stewardGroup, can_administer_channel_group: stewardGroup });
-      if (kind === 'group') body.set('topics_policy', JSON.stringify('empty_topic_only'));
+      if (kind === 'group' || independentTopics) body.set('topics_policy', JSON.stringify('empty_topic_only'));
+      if (independentTopics) body.set('can_send_message_group', stewardGroup);
       // Serialize local create/rename operations for each upstream channel name.
       await client.query('SELECT pg_advisory_xact_lock(840094, hashtext(lower($1)))', [name]);
       await currentUser(request, client);
@@ -148,6 +252,13 @@ export class ChannelManagementController {
       await client.query(`INSERT INTO department_channel (id, name, department_id, created_by, kind, avatar, history_for_new_members)
         VALUES ($1, $2, $3, $4, $5, $6, $7)`, [id, name, departmentId, actor.id, kind, avatar ?? null, historyForNewMembers]);
       await recordMembership(client, id, [actor.id, ...memberIds], actor.id, true);
+      if (independentTopics && firstTopic) {
+        await client.query('UPDATE department_channel SET independent_topics = true WHERE id = $1', [id]);
+        const parent = await managedChannel(id, actor.id, client);
+        if (!parent) throw new NotFoundException();
+        const topic = await createPrivateTopic(client, parent, firstTopic, actor.id, credential);
+        return { id, topicId: topic.id };
+      }
       if (firstTopic) await client.query('INSERT INTO channel_topic_draft (channel_id, name) VALUES ($1, $2)', [id, firstTopic]);
       return { id };
     });
@@ -163,18 +274,25 @@ export class ChannelManagementController {
       const actor = await currentUser(request, client);
       const channel = await managedChannel(id, actor.id, client);
       if (!channel) throw new NotFoundException();
+      if (channel.parentId && changes.avatar !== undefined) throw new BadRequestException('Аватар задан каналом');
       const name = changes.name ?? channel.name;
       const rename = name !== channel.name;
       let failed: { error: unknown } | undefined;
-      if (rename || changes.historyForNewMembers !== undefined) {
-        if (rename) await client.query('SELECT pg_advisory_xact_lock(840094, hashtext(lower($1)))', [name]);
+      if (rename && channel.parentId) {
+        await client.query('SELECT id FROM department_channel WHERE id = $1 FOR UPDATE', [channel.parentId]);
+        const duplicate = await client.query('SELECT 1 FROM department_channel WHERE parent_id = $1 AND lower(name) = lower($2) AND id <> $3',
+          [channel.parentId, name, id]);
+        if (duplicate.rowCount) throw new ConflictException('Тема с таким названием уже есть');
+      }
+      if ((rename && !channel.parentId) || changes.historyForNewMembers !== undefined) {
+        if (rename && !channel.parentId) await client.query('SELECT pg_advisory_xact_lock(840094, hashtext(lower($1)))', [name]);
         const credential = await channelSteward();
-        const stream = await checkedStream(id, credential, channel.name, name);
+        const stream = await checkedStream(id, credential, channel.upstreamName ?? channel.name, channel.parentId ? undefined : name);
         const changeStream = (body: Record<string, string>) => zulip(`streams/${id}`, credential,
           { method: 'PATCH', body: new URLSearchParams(body) });
         await currentUser(request, client);
         // Zulip changes history before validating a rename when both are sent together.
-        if (rename && name !== stream.name) await changeStream({ new_name: name });
+        if (rename && !channel.parentId && name !== stream.name) await changeStream({ new_name: name });
         if (changes.historyForNewMembers !== undefined) {
           try {
             await currentUser(request, client);
@@ -204,6 +322,8 @@ export class ChannelManagementController {
     const credential = management ? await channelSteward() : await individual(actor.id);
     if (!management) await requireSubscription(credential, id);
     const { subscribers } = await zulip<{ subscribers: number[] }>(`streams/${id}/members`, credential);
+    const inherited = management?.parentId ? (await zulip<{ subscribers: number[] }>(
+      `streams/${management.parentId}/members`, credential)).subscribers : undefined;
     const { rows } = await db.query(`SELECT u.id, u.display_name, u.permission_director AS director FROM zulip_identity z
       JOIN app_user u ON u.id = z.user_id WHERE z.external_id = ANY($1::bigint[]) AND u.active AND NOT u.technician
       ORDER BY u.display_name, u.id`, [subscribers]);
@@ -211,7 +331,13 @@ export class ChannelManagementController {
     if (management) {
       if (!await managedChannel(id, actor.id)) throw new NotFoundException();
     } else await requireSubscription(credential, id);
-    return rows;
+    if (!inherited) return rows;
+    const { rows: grants } = await db.query<{ user_id: string }>('SELECT user_id FROM channel_topic_direct_grant WHERE topic_id = $1', [id]);
+    const { rows: channelMembers } = await db.query<{ user_id: string }>(
+      'SELECT user_id FROM zulip_identity WHERE external_id = ANY($1::bigint[])', [inherited]);
+    const directIds = new Set(grants.map(row => row.user_id));
+    const inheritedIds = new Set(channelMembers.map(row => row.user_id));
+    return rows.map(row => ({ ...row, direct: directIds.has(row.id), inherited: inheritedIds.has(row.id) }));
   }
 
   @Post('channel-management/:id/members')
@@ -239,10 +365,9 @@ export class ChannelManagementController {
       if (!actor.permission_director && (target.permission_director ||
           (channel.kind === 'group' && channel.created_by === actor.id && actor.id === userId))) throw new ForbiddenException();
       const credential = await channelSteward();
-      await checkedStream(id, credential, channel.name);
       await currentUser(request, client);
-      await setSubscription(channel.name, Number(target.external_id), subscribed, credential);
-      await recordMembership(client, id, [userId], actor.id, subscribed);
+      await updateMembership(client, channel, userId, Number(target.external_id), actor.id, subscribed, credential,
+        () => currentUser(request, client));
       return { status: 'ok' };
     });
   }
@@ -267,17 +392,15 @@ export class ChannelManagementController {
       await zulip('users/me/subscriptions', own, {method: 'DELETE', body: new URLSearchParams({subscriptions: JSON.stringify([subscription.name])})});
       return { status: 'ok' };
     }
-    if (channel.kind === 'group' && channel.created_by === actor.id && !actor.permission_director &&
+    if (channel.kind === 'group' && !channel.parentId && channel.created_by === actor.id && !actor.permission_director &&
         !(await client.query(`SELECT 1 FROM app_user u JOIN zulip_identity z ON z.user_id = u.id
           WHERE u.active AND NOT u.technician AND u.permission_director AND NOT z.revoke_pending AND z.credential <> ''
           LIMIT 1`)).rowCount) {
       throw new ConflictException('Сначала необходимо подготовить директора, который сможет восстановить членство');
     }
     const credential = await channelSteward();
-    await checkedStream(id, credential, channel.name);
     await currentUser(request, client);
-    await setSubscription(channel.name, own.externalId, false, credential);
-    await recordMembership(client, id, [actor.id], actor.id, false);
+    await updateMembership(client, channel, actor.id, own.externalId, actor.id, false, credential, () => currentUser(request, client));
     return { status: 'ok' };
   }
 }
